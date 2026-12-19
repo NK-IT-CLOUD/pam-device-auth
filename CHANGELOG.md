@@ -17,6 +17,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
   Re-run `--enable` to update an existing managed drop-in.
 
 ### Fixed
+- Use a fixed RPM build host so identical builds on different machines do
+  not expose the builder hostname or change the package checksum.
 - Read AD account state and source IP rules together within one five-second
   InfoPipe timeout, inside the seven-second PAM deadline.
 - Preserve key-only service groups when `--enable` refreshes the old root

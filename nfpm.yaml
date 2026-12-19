@@ -81,6 +81,11 @@ overrides:
       - sssd-tools
       - sssd-dbus
 
+# The RPM header otherwise includes the name of the machine running nfpm,
+# changing the package and SBOM hashes even with identical payloads.
+rpm:
+  buildhost: localhost
+
 # Deterministic output for reproducible builds: nfpm v2.47.0 reads
 # SOURCE_DATE_EPOCH from the environment automatically when `mtime` is
 # unset (see internal/modtime.FromEnv() in nfpm's source) — no template
