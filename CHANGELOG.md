@@ -19,6 +19,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 - Read AD account state and source IP rules together within one five-second
   InfoPipe timeout, inside the seven-second PAM deadline.
+- Preserve key-only service groups when `--enable` refreshes the old root
+  rule on an LLDAP host with a runtime-only configuration. Refuse to
+  reconstruct conditional SSH group rules from a list of group names.
 - `--check` reports incomplete PAM rules and a mismatch between configured
   service groups and the sshd drop-in. It also reports a short `LoginGraceTime`
   and any effective directory key lookup for root.

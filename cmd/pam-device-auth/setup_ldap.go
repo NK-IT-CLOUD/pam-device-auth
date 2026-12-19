@@ -1498,13 +1498,14 @@ Match Group %s
 	return base + rootKeyBlock
 }
 
-// A local key file alone would leave the global SSSD key lookup in force.
-const rootKeyBlock = `
+const legacyRootKeyBlock = `
 Match User root
     AuthenticationMethods publickey
     AuthorizedKeysFile .ssh/authorized_keys
-    AuthorizedKeysCommand none
 `
+
+// A local key file alone would leave the global SSSD key lookup in force.
+const rootKeyBlock = legacyRootKeyBlock + "    AuthorizedKeysCommand none\n"
 
 // breakGlassMarker starts the break-glass section of the drop-in.
 // dropinNeedsRender finds a section that has to go by it.

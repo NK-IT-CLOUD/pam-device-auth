@@ -344,9 +344,13 @@ and test a fresh login before closing the original session.
 
 The first interactive login after this upgrade requires device authorization
 because older session files lack an issuer and client binding. To apply the
-new root-only key lookup to an existing managed drop-in, verify the groups
+local key lookup for root to an existing managed drop-in, verify the groups
 and backup first, then run `sudo pam-device-auth --enable`. This installs the
-packaged PAM stack and restarts sshd.
+packaged PAM stack and restarts sshd. On an LLDAP host with no `ldap` block,
+the upgrade of the legacy root rule preserves existing service groups when the
+drop-in matches the generated configuration. For other changes with service
+groups, restore the full setup configuration and review custom `Match` rules
+before running `--setup-ldap` and `--enable`.
 
 On every install or upgrade that finds a `config.json`, the package runs
 `pam-device-auth --migrate-config`. A config whose `ldap` block has no
@@ -371,7 +375,8 @@ The package does not install
 `/etc/ssh/sshd_config.d/10-pam-device-auth.conf`; only `--setup-ldap` writes
 it, and `--enable` re-renders it when it does not reference the platform's
 `sss_ssh_authorizedkeys` path, when its `PermitRootLogin` line does not fit
-`root_login`, or when its break-glass section is not the one
+`root_login`, when the root block still inherits the directory key command,
+or when its break-glass section is not the one
 `break_glass_users` and `break_glass_sources` ask for. Both validate it with
 `sshd -t` and roll back on rejection. The package changes one line of it: in a drop-in with
 `LogLevel DEBUG1`, that line becomes `LogLevel VERBOSE` plus a `LogVerbose` line,

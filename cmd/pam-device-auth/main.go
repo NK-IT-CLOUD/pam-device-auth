@@ -395,7 +395,7 @@ func runPreflight(prof distro.Profile) (fails, warns int) {
 	fmt.Println("SSH daemon:")
 	if cfg.LDAP != nil {
 		if data, err := os.ReadFile(sshdDropinPath); err == nil && serviceGroupsDrifted(string(data), cfg.LDAP.ServiceAccountGroups) {
-			chk(false, true, "", "the managed key-only SSH groups differ from ldap.service_account_groups. Re-run --setup-ldap to update SSSD and sshd together, then --enable")
+			chk(false, true, "", "the managed key-only SSH groups differ from ldap.service_account_groups. Review any custom Match rules before running --setup-ldap to update SSSD and sshd together, then --enable")
 		}
 	}
 	if akc, ok := sshdParam("authorizedkeyscommand", ""); ok {
@@ -802,21 +802,67 @@ func sshPolicyNotes(cfg *config.Config) []string {
 	return notes
 }
 
-// Changing the service tier requires --setup-ldap. Do not silently give
-// new groups key-only login while SSSD still uses the previous policy.
-func serviceGroupsDrifted(dropin string, groups []string) bool {
+// Setup writes one unconditional Match Group. An additional criterion
+// changes which users get key-only login and cannot be discarded.
+func dropinServiceGroups(dropin string) ([]string, bool) {
 	var installed []string
 	for line := range strings.SplitSeq(dropin, "\n") {
 		code, _, _ := strings.Cut(line, "#")
 		f := strings.Fields(code)
-		if len(f) >= 3 && strings.EqualFold(f[0], "match") && strings.EqualFold(f[1], "group") {
-			installed = append(installed, strings.Split(f[2], ",")...)
+		if len(f) < 3 || !strings.EqualFold(f[0], "match") {
+			continue
 		}
+		for i := 1; i < len(f)-1; i += 2 {
+			if !strings.EqualFold(f[i], "group") {
+				continue
+			}
+			if len(f) != 3 || installed != nil {
+				return nil, false
+			}
+			installed = strings.Split(f[2], ",")
+			for _, group := range installed {
+				if !groupNameRe.MatchString(group) {
+					return nil, false
+				}
+			}
+		}
+	}
+	return installed, true
+}
+
+// Changing the service tier requires --setup-ldap. Do not silently give
+// new groups key-only login while SSSD still uses the previous policy.
+func serviceGroupsDrifted(dropin string, groups []string) bool {
+	installed, ok := dropinServiceGroups(dropin)
+	if !ok {
+		return true
 	}
 	want := slices.Clone(groups)
 	slices.Sort(want)
 	slices.Sort(installed)
 	return !slices.Equal(installed, want)
+}
+
+// A recorded LLDAP host may omit the setup block at runtime. Carry its
+// service groups forward only if adding the root directive is the entire
+// change. Never turn a custom or conditional Match into a key-only grant.
+func enableServiceGroups(path, sssCmd string, cfg *config.Config) ([]string, error) {
+	if cfg.LDAP != nil {
+		return cfg.LDAP.ServiceAccountGroups, nil
+	}
+	data, _, err := readPrior(path)
+	if err != nil {
+		return nil, err
+	}
+	groups, simple := dropinServiceGroups(string(data))
+	if simple && len(groups) == 0 {
+		return nil, nil
+	}
+	prefix, legacy := strings.CutSuffix(string(data), legacyRootKeyBlock)
+	if simple && legacy && prefix+rootKeyBlock == renderSshdDropin(sssCmd, groups, cfg.RootLogin, cfg.BreakGlass()) {
+		return groups, nil
+	}
+	return nil, errors.New("cannot preserve the existing SSH service groups without the ldap block. Restore ldap.service_account_groups and run --setup-ldap before --enable")
 }
 
 // sshdParam is sshdParamFor for a user without an address.
@@ -1261,9 +1307,9 @@ func runEnable() {
 			if err := checkSSSAuthKeys(sssCmd); err != nil {
 				return fmt.Errorf("%w; run --setup-ldap first", err)
 			}
-			var serviceGroups []string
-			if cfg.LDAP != nil {
-				serviceGroups = cfg.LDAP.ServiceAccountGroups
+			serviceGroups, err := enableServiceGroups(sshdConf, sssCmd, cfg)
+			if err != nil {
+				return err
 			}
 			if err := writeSshdDropin(sssCmd, serviceGroups, cfg.RootLogin, cfg.BreakGlass()); err != nil {
 				return fmt.Errorf("cannot write %s: %w", sshdConf, err)

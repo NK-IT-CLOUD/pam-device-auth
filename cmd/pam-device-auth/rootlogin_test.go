@@ -63,6 +63,19 @@ func TestServiceGroupDrift(t *testing.T) {
 	}
 }
 
+func TestServiceGroupDriftRejectsConditionalRules(t *testing.T) {
+	for _, line := range []string{
+		"Match Group ssh-backup Address 192.0.2.0/24",
+		"Match Address 192.0.2.0/24 Group ssh-backup",
+	} {
+		for _, groups := range [][]string{nil, {"ssh-backup"}} {
+			if !serviceGroupsDrifted(line, groups) {
+				t.Errorf("custom rule %q treated as the managed group list %v", line, groups)
+			}
+		}
+	}
+}
+
 func TestRenderSshdDropin_RootLoginModes(t *testing.T) {
 	for _, mode := range []string{"", "key"} {
 		got := renderSshdDropin(testSSSCmd, nil, mode, config.BreakGlass{})
@@ -87,6 +100,53 @@ func TestRenderSshdDropin_RootLoginModes(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("disabled: drop-in lost %q:\n%s", want, got)
 		}
+	}
+}
+
+// A recorded LLDAP host can omit the setup block at runtime. Upgrading
+// its legacy root block must never silently remove the service tier.
+func TestEnableLegacyRootWithRuntimeOnlyConfig(t *testing.T) {
+	oldDetect, oldConfig, oldPre, oldSteps := detectPlatform, loadConfig, runPreflightFn, runEnableStepsFn
+	oldDropin, oldTest, oldPAM := sshdDropinPath, sshdTest, sshdPAMPath
+	t.Cleanup(func() {
+		detectPlatform, loadConfig, runPreflightFn, runEnableStepsFn = oldDetect, oldConfig, oldPre, oldSteps
+		sshdDropinPath, sshdTest, sshdPAMPath = oldDropin, oldTest, oldPAM
+	})
+	dir := t.TempDir()
+	sshdDropinPath, sshdPAMPath = filepath.Join(dir, "drop-in.conf"), filepath.Join(dir, "pam-sshd")
+	keys := filepath.Join(dir, "sss_ssh_authorizedkeys")
+	if err := os.WriteFile(keys, nil, 0755); err != nil {
+		t.Fatal(err)
+	}
+	detectPlatform = func() (distro.Profile, error) { return distro.Profile{SSSAuthKeysPath: keys}, nil }
+	loadConfig = func(string) (*config.Config, error) { return &config.Config{}, nil }
+	runPreflightFn = func(distro.Profile) (int, int) { return 0, 0 }
+	sshdTest = func() ([]byte, error) { return nil, nil }
+	var renderErr error
+	runEnableStepsFn = func(s enableSteps) error { renderErr = s.renderDropin(); return nil }
+
+	want := renderSshdDropin(keys, []string{"ssh-backup", "ssh-build"}, "", config.BreakGlass{})
+	prev := strings.Replace(want, "    AuthorizedKeysCommand none\n", "", 1)
+	if err := os.WriteFile(sshdDropinPath, []byte(prev), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runEnable()
+	got, err := os.ReadFile(sshdDropinPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renderErr != nil || string(got) != want {
+		t.Fatalf("the legacy root update must keep the service groups: %v", renderErr)
+	}
+	// A custom group rule cannot safely be regenerated as a plain Match Group.
+	custom := strings.Replace(prev, "ssh-backup,ssh-build", "ssh-backup,ssh-build Address 192.0.2.0/24", 1)
+	if err := os.WriteFile(sshdDropinPath, []byte(custom), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runEnable()
+	got, err = os.ReadFile(sshdDropinPath)
+	if err != nil || string(got) != custom || renderErr == nil || !strings.Contains(renderErr.Error(), "service_account_groups") {
+		t.Errorf("custom rule must stay untouched and need explicit groups: read=%v render=%v", err, renderErr)
 	}
 }
 
