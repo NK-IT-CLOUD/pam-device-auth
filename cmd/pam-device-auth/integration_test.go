@@ -260,8 +260,15 @@ func TestIntegrationSSHDPolicy(t *testing.T) {
 
 func TestIntegrationPAMStack(t *testing.T) {
 	configuredHost(t)
-	if !isEnabled() {
+	wiring, err := sshdPAMWiring()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wiring.mentioned {
 		t.Skip("pam-device-auth is not enabled on this host")
+	}
+	if !wiring.auth || !wiring.account {
+		t.Fatalf("mandatory pam_device_auth.so rules missing: auth=%t account=%t", wiring.auth, wiring.account)
 	}
 	data, err := os.ReadFile("/etc/pam.d/sshd")
 	if err != nil {

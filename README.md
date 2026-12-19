@@ -296,7 +296,11 @@ profile would overwrite that change.
 | `root_login_sources` | no | client IPs for which `--check` evaluates root's sshd policy (`Match Address` blocks) |
 | `break_glass_users` | no | local accounts that log in with their own SSH key while LDAP, SSSD or the identity provider is down; never a directory login |
 | `break_glass_sources` | no | client IPs and CIDR ranges the break-glass accounts may log in from (default: any) |
-| `ldap` | setup/check | directory settings for `--setup-ldap` and the directory preflight: `profile` (`lldap` or `ad`), `uri`, `base_dn`, `bind_dn`, `bind_password` or `bind_password_file` (none with a Kerberos keytab), `access_group`, `admin_group`; optional `ca_file`, `attributes`, `id_mapping`, `id_range`, `home`, `shell`, `kerberos`, `user_search_base`, `group_search_base`, `service_account_groups`, `nopasswd_sudo_groups` |
+| `ldap` | setup and login | The account phase checks `profile` against the installed directory. Setup settings include `profile` (`lldap` or `ad`), `uri`, `base_dn`, `bind_dn`, `bind_password` or `bind_password_file` (none with a Kerberos keytab), `access_group`, `admin_group`; optional `ca_file`, `attributes`, `id_mapping`, `id_range`, `home`, `shell`, `kerberos`, `user_search_base`, `group_search_base`, `service_account_groups`, `nopasswd_sudo_groups` |
+
+Keep `ldap.profile` in the runtime configuration. Only hosts with a recorded
+LLDAP setup may omit the entire block. Before upgrading, check the
+[profile and session changes](INSTALL.md#upgrade).
 
 `--setup-ldap` reads `ldap.bind_password` or the file in
 `ldap.bind_password_file` and writes the password into the root-only

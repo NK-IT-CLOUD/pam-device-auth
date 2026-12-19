@@ -151,6 +151,10 @@ func (f *authFlow) cached(sshUser, clientIP string) (o outcome, done bool) {
 		if err != nil || session == nil {
 			return err
 		}
+		if !session.Matches(sshUser, cfg.IssuerURL, cfg.ClientID) {
+			log.Info("Directory: session for %s does not match the current user, issuer and client, device auth", sshUser)
+			return cache.Delete(sshUser)
+		}
 		if clientIP == "unknown" || !session.HasIP(clientIP) {
 			return nil
 		}
@@ -297,7 +301,7 @@ func (f *authFlow) device(sshUser, clientIP string) outcome {
 
 	log.Info("Directory auth OK: user=%s email=%s roles=%v", result.Username, result.Email, result.Roles)
 
-	rememberDeviceLogin(log, sshUser, tokenResp.RefreshToken, clientIP)
+	f.rememberDeviceLogin(sshUser, tokenResp.RefreshToken, clientIP)
 	return allow
 }
 
@@ -323,7 +327,8 @@ func qrNotRenderedMessage(url string) string {
 // is nothing to cache, and a session from an earlier login is removed: the
 // cached login must reflect the latest device login, for example after the IdP
 // stopped issuing refresh tokens for the client.
-func rememberDeviceLogin(log *logger.Logger, sshUser, refreshToken, clientIP string) {
+func (f *authFlow) rememberDeviceLogin(sshUser, refreshToken, clientIP string) {
+	log, cfg := f.log, f.cfg
 	if refreshToken == "" {
 		log.Debug("Directory: the IdP returned no refresh token, no cached login for %s", sshUser)
 		if err := cache.WithUserLock(sshUser, func() error { return cache.Delete(sshUser) }); err != nil {
@@ -332,6 +337,9 @@ func rememberDeviceLogin(log *logger.Logger, sshUser, refreshToken, clientIP str
 		return
 	}
 	if err := cache.Update(sshUser, func(s *cache.CachedSession) {
+		if !s.Matches(sshUser, cfg.IssuerURL, cfg.ClientID) {
+			*s = cache.CachedSession{Username: sshUser, Issuer: cfg.IssuerURL, ClientID: cfg.ClientID}
+		}
 		s.RefreshToken = refreshToken
 		s.AddIP(clientIP)
 	}); err != nil {

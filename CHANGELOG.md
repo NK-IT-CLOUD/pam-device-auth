@@ -3,6 +3,26 @@
 All notable changes to this project will be documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.9.1] - unreleased
+
+### Security
+- Build packages with Go 1.27.5 to pick up the standard library security fixes.
+- Check the directory profile against the profile recorded by setup or on
+  upgrade. A missing `ldap` block no longer skips AD account checks. Keep
+  `ldap.profile` in the runtime config on AD and externally managed hosts.
+  See [Upgrade](INSTALL.md#upgrade) before installing.
+- Bind cached refresh tokens and known addresses to the SSH user, OIDC issuer
+  and client ID. Existing sessions on disk need one new device login.
+- The generated root SSH block now disables directory key lookups explicitly.
+  Re-run `--enable` to update an existing managed drop-in.
+
+### Fixed
+- Read AD account state and source IP rules together within one five-second
+  InfoPipe timeout, inside the seven-second PAM deadline.
+- `--check` reports incomplete PAM rules and a mismatch between configured
+  service groups and the sshd drop-in. It also reports a short `LoginGraceTime`
+  and any effective directory key lookup for root.
+
 ## [0.9.0] - 2026-11-24
 
 ### Security
@@ -16,8 +36,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
   the login when the account is disabled, when its expiry time has come, or
   when the state cannot be read. The log names the reason, for example
   `pam-acct: user=<name> is disabled in the directory (userAccountControl 514); deny`.
-  The change in AD applies within SSSD's cache time (up to 10 minutes), at
-  once after `sss_cache -E` on the host. `--check` reports per group whose
+  With the directory online, SSSD normally refreshes its cache within 10
+  minutes. `sss_cache -E` requests a refresh on the next lookup. `--check` reports per group whose
   login is refused and whose state cannot be read. It takes effect with the
   package upgrade, without a run of `--setup-ldap`. With the `lldap`
   profile no account state is read. See

@@ -46,7 +46,16 @@ func fileStem(username string) (string, error) {
 type CachedSession struct {
 	RefreshToken string   `json:"refresh_token"`
 	Username     string   `json:"username"`
+	Issuer       string   `json:"issuer"`
+	ClientID     string   `json:"client_id"`
 	KnownIPs     []string `json:"known_ips,omitempty"`
+}
+
+// Matches binds both the token and the approved addresses to the login
+// context. Sessions from before this binding require a new device login.
+func (s *CachedSession) Matches(username, issuer, clientID string) bool {
+	return s.Username == username && issuer != "" && s.Issuer == issuer &&
+		clientID != "" && s.ClientID == clientID
 }
 
 // HasIP returns true if the given IP is in the session's known IPs list.

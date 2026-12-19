@@ -20,7 +20,11 @@ const migrateBackupSuffix = ".pre-0.7.0"
 
 // runMigrateConfig is --migrate-config, run once by the package's postinst
 // on upgrade: it prints the change or nothing and returns the exit code.
-func runMigrateConfig(path string, stdout, stderr io.Writer) int {
+func runMigrateConfig(path, sssdPath string, stdout, stderr io.Writer) int {
+	if err := migrateDirectoryProfile(path, sssdPath); err != nil {
+		fmt.Fprintf(stderr, "FAIL: %v\n", err)
+		return 1
+	}
 	changed, err := migrateConfig(path)
 	if err != nil {
 		fmt.Fprintf(stderr, "FAIL: %v\n", err)
@@ -30,6 +34,60 @@ func runMigrateConfig(path string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "config: set ldap.profile = %q (backup %s)\n", config.LDAPProfileLLDAP, path+migrateBackupSuffix)
 	}
 	return 0
+}
+
+// Upgrades from before 0.9.1 have no directory-profile record. Derive it
+// from the schema written by --setup-ldap, independently of config.json.
+// Later upgrades must not replace the record of a successful setup.
+func migrateDirectoryProfile(path, sssdPath string) error {
+	record := config.DirectoryProfilePath(path)
+	if _, err := os.Lstat(record); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	data, err := os.ReadFile(sssdPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	profile, err := managedDirectoryProfile(string(data))
+	if err != nil || profile == "" {
+		return err
+	}
+	return saveDirectoryProfile(path, profile)
+}
+
+// Only the domain managed by this program is authoritative. Never include
+// lines from sssd.conf in an error, since they may contain credentials.
+func managedDirectoryProfile(conf string) (string, error) {
+	var profile string
+	managed := false
+	for line := range strings.SplitSeq(conf, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			managed = strings.EqualFold(line, "[domain/nkit]")
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !managed || !ok || !strings.EqualFold(strings.TrimSpace(key), "ldap_schema") {
+			continue
+		}
+		if profile != "" {
+			return "", errors.New("duplicate ldap_schema for the managed SSSD domain")
+		}
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "ad":
+			profile = config.LDAPProfileAD
+		case "rfc2307bis":
+			profile = config.LDAPProfileLLDAP
+		default:
+			return "", errors.New("unknown ldap_schema for the managed SSSD domain")
+		}
+	}
+	return profile, nil
 }
 
 // migrateConfig sets ldap.profile = "lldap" in a config from 0.6.x, which

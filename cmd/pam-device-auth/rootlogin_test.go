@@ -14,6 +14,55 @@ import (
 
 const testSSSCmd = "/usr/bin/sss_ssh_authorizedkeys"
 
+func TestSSHPolicyNotes(t *testing.T) {
+	old := sshdTOutput
+	t.Cleanup(func() { sshdTOutput = old })
+	cfg := &config.Config{AuthTimeout: 180, RootLoginSources: []string{"192.0.2.1"}}
+	values := map[string]map[string]string{
+		"":                         {"logingracetime": "120"},
+		"user=root":                {"authorizedkeyscommand": "none"},
+		"user=root,addr=192.0.2.1": {"authorizedkeyscommand": testSSSCmd},
+	}
+	sshdTOutput = fakeSshdT(values, false)
+	notes := strings.Join(sshPolicyNotes(cfg), "\n")
+	for _, s := range []string{"LoginGraceTime", "120", "180", "192.0.2.1", "AuthorizedKeysCommand"} {
+		if !strings.Contains(notes, s) {
+			t.Errorf("notes lack %q: %s", s, notes)
+		}
+	}
+	values["user=root,addr=192.0.2.1"]["authorizedkeyscommand"] = "none"
+	for _, grace := range []string{"0", "240"} {
+		values[""]["logingracetime"] = grace
+		if got := sshPolicyNotes(cfg); len(got) != 0 {
+			t.Errorf("unexpected notes: %v", got)
+		}
+	}
+	cfg.RootLogin = "disabled"
+	values["user=root"]["authorizedkeyscommand"] = testSSSCmd
+	if got := sshPolicyNotes(cfg); len(got) != 0 {
+		t.Errorf("root disabled: %v", got)
+	}
+}
+
+func TestServiceGroupDrift(t *testing.T) {
+	for _, tc := range []struct {
+		installed, want []string
+		stale           bool
+	}{
+		{nil, nil, false},
+		{[]string{"ops", "backup"}, []string{"ops", "backup"}, false},
+		{[]string{"ops", "backup"}, []string{"backup", "ops"}, false},
+		{[]string{"ops"}, nil, true},
+		{nil, []string{"ops"}, true},
+		{[]string{"ops"}, []string{"other"}, true},
+	} {
+		data := renderSshdDropin(testSSSCmd, tc.installed, "", config.BreakGlass{Users: []string{"rescue"}})
+		if got := serviceGroupsDrifted(data, tc.want); got != tc.stale {
+			t.Errorf("installed %v, config %v gave stale=%v", tc.installed, tc.want, got)
+		}
+	}
+}
+
 func TestRenderSshdDropin_RootLoginModes(t *testing.T) {
 	for _, mode := range []string{"", "key"} {
 		got := renderSshdDropin(testSSSCmd, nil, mode, config.BreakGlass{})
@@ -38,6 +87,23 @@ func TestRenderSshdDropin_RootLoginModes(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("disabled: drop-in lost %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestRootDisablesDirectoryKeyLookupIndependently(t *testing.T) {
+	bg := config.BreakGlass{Users: []string{"rescue"}}
+	dropin := renderSshdDropin(testSSSCmd, []string{"ssh-service"}, "key", bg)
+	prefix, root, ok := strings.Cut(dropin, "\nMatch User root\n")
+	if !ok || !strings.Contains(root, "\n    AuthorizedKeysCommand none\n") {
+		t.Error("root can still consult the global directory key command")
+	}
+	prior := prefix + "\nMatch User root\n" + strings.Replace(root, "    AuthorizedKeysCommand none\n", "", 1)
+	path := filepath.Join(t.TempDir(), "drop-in.conf")
+	if err := os.WriteFile(path, []byte(prior), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !dropinNeedsRender(path, testSSSCmd, "key", bg) {
+		t.Error("--enable would keep a legacy root block")
 	}
 }
 

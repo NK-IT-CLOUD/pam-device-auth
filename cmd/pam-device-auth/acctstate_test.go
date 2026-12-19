@@ -26,7 +26,7 @@ func TestDirectoryIsAD(t *testing.T) {
 	}{
 		{"ad", nil, true},
 		{"lldap", nil, false},
-		{"", nil, false}, // no ldap block
+		{"", errors.New("ldap.profile required"), false},
 		{"", errors.New("parse config: unexpected end of JSON input"), false},
 	} {
 		stubLDAPProfile(t, c.profile, c.err)
@@ -120,7 +120,6 @@ func TestParseBusctlAttrs(t *testing.T) {
 // an Active Directory, and there every doubt denies.
 func TestPamAccount_ADAccountState(t *testing.T) {
 	enabled := adAccountState{66048, 0}
-	never := func(string) ([]string, error) { return nil, nil }
 	boom := errors.New("ifp down")
 	for _, c := range []struct {
 		name      string
@@ -147,16 +146,16 @@ func TestPamAccount_ADAccountState(t *testing.T) {
 			log, done := testLog(t)
 			stateRead := false
 			got := pamAccount(log, c.user, "198.51.100.11", acctInputs{
-				read: func(u string) ([]string, error) {
-					if c.clients != nil {
-						return c.clients, nil
+				read: func(string) ([]string, error) {
+					if c.ad {
+						t.Error("separate clients read for AD")
 					}
-					return never(u)
+					return c.clients, nil
 				},
 				ad: func() (bool, error) { return c.ad, c.adErr },
-				state: func(string) (adAccountState, error) {
+				readAD: func(string) (adAccountState, []string, error) {
 					stateRead = true
-					return c.state, c.stateErr
+					return c.state, c.clients, c.stateErr
 				},
 			})
 			out := done()
@@ -208,9 +207,9 @@ func TestPamAccount_BreakGlassSkipsAccountState(t *testing.T) {
 		bg:    config.BreakGlass{Users: []string{"breakglass"}},
 		local: lookupYes, sss: lookupNo,
 		ad: func() (bool, error) { t.Error("ldap.profile read for a break-glass account"); return true, nil },
-		state: func(string) (adAccountState, error) {
+		readAD: func(string) (adAccountState, []string, error) {
 			t.Error("state read for a break-glass account")
-			return adAccountState{}, nil
+			return adAccountState{}, nil, nil
 		},
 	})
 	done()

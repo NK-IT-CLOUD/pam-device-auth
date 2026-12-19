@@ -285,8 +285,9 @@ when the state cannot be read:
 
 The client sees `Connection closed` after its key was accepted. The check
 runs on a host with `"profile": "ad"` in the `ldap` block of `config.json`.
-The account phase reads this one key of the block. When it cannot (the file
-is not valid JSON, the block has no profile or an unknown one), it denies
+The account phase checks the profile against the installed directory profile.
+Keep the `ldap` block on AD hosts. If the file is invalid, the block or
+profile is missing, or the two profiles disagree, the account phase denies
 every directory login with
 `pam-acct: user=<name> cannot read ldap.profile from the config, fail-closed deny: <reason>`,
 on LLDAP hosts as well; an invalid value in another key does not matter here.
@@ -299,9 +300,10 @@ on LLDAP hosts as well; an invalid value in another key does not matter here.
   `[ifp] user_attributes`; a host set up by a version before 0.9.0 needs no
   new run, because SSSD 2.9 to 2.12 hand out every cached attribute to root
   whether that list names it or not.
-- **How fast a change applies.** Within SSSD's cache time, up to 10 minutes,
-  as for a change of group membership. `sudo sss_cache -E` on the host applies
-  it to the next login. With several domain controllers the change must also
+- **How fast a change applies.** With the SSSD backend online, the normal
+  cache lifetime is 10 minutes. `sudo sss_cache -E` invalidates the cache for
+  the next lookup. Both rely on a successful refresh. While the directory is
+  unreachable SSSD can still have old data. With several domain controllers the change must also
   have replicated to the one the host asks (`ldap.uri`); until then that
   controller answers with the old state. Sessions that are already open stay
   open.

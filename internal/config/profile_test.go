@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,8 +15,8 @@ func TestLoadLDAPProfile(t *testing.T) {
 	}{
 		{"ad", `{"ldap": {"profile": "ad"}}`, "ad", ""},
 		{"lldap", `{"ldap": {"profile": "lldap", "uri": "ldaps://ldap.example.com"}}`, "lldap", ""},
-		{"no ldap block", `{"issuer_url": "https://sso.example.com/realms/example"}`, "", ""},
-		{"ldap is null", `{"ldap": null}`, "", ""},
+		{"no ldap block or setup record", `{"issuer_url": "https://sso.example.com/realms/example"}`, "", "ldap.profile"},
+		{"ldap is null", `{"ldap": null}`, "", "ldap.profile"},
 		// A mistake in another key, which stops every OIDC login, does not matter here.
 		{"other keys invalid", `{"auth_timeout": 5, "root_login": "nope", "ldap": {"profile": "ad", "uri": 7}}`, "ad", ""},
 		{"key in another case, as the loader reads it", `{"LDAP": {"Profile": "ad"}}`, "ad", ""},
@@ -37,5 +38,31 @@ func TestLoadLDAPProfile(t *testing.T) {
 	}
 	if _, err := LoadLDAPProfile(filepath.Join(t.TempDir(), "none.json")); err == nil || !strings.Contains(err.Error(), "read config") {
 		t.Errorf("missing file: err = %v", err)
+	}
+}
+
+func TestLoadLDAPProfileAfterSetup(t *testing.T) {
+	for _, c := range []struct {
+		name, setup, input, want string
+	}{
+		{"AD", "ad", `{"ldap":{"profile":"ad"}}`, "ad"},
+		{"AD with no block", "ad", `{}`, ""},
+		{"AD with null block", "ad", `{"ldap":null}`, ""},
+		{"AD with changed profile", "ad", `{"ldap":{"profile":"lldap"}}`, ""},
+		{"LLDAP with changed profile", "lldap", `{"ldap":{"profile":"ad"}}`, ""},
+		{"LLDAP without setup credentials", "lldap", `{}`, "lldap"},
+		{"invalid record", "broken", `{"ldap":{"profile":"lldap"}}`, ""},
+		{"empty record", "", `{"ldap":{"profile":"ad"}}`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := writeConfig(t, c.input)
+			if err := os.WriteFile(filepath.Join(filepath.Dir(path), "directory-profile"), []byte(c.setup+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := LoadLDAPProfile(path)
+			if got != c.want || (err != nil) != (c.want == "") {
+				t.Fatalf("got %q, %v, want %q (empty means deny)", got, err, c.want)
+			}
+		})
 	}
 }

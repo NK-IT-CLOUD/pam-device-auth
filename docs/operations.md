@@ -8,6 +8,7 @@ upgrades, failure modes.
 | Path | Perms | Owner | Purpose |
 |---|---|---|---|
 | `/etc/pam-device-auth/config.json` | `0600` | `root:root` | OIDC config |
+| `/etc/pam-device-auth/directory-profile` | `0600` | `root:root` | Directory profile from the latest setup or the managed SSSD domain on upgrade. No credentials. |
 | `/etc/pam-device-auth/config.json.pre-0.7.0` | as `config.json` | as `config.json` | Copy kept by `--migrate-config` when it set `ldap.profile` |
 | `/usr/local/bin/pam-device-auth` | `0755` | `root:root` | Go helper binary |
 | `/usr/lib/security/pam_device_auth.so` (deb) or `/usr/lib64/security/pam_device_auth.so` (rpm) | `0755` | `root:root` | PAM module |
@@ -63,6 +64,12 @@ the new sssd.conf, sudoers, and sshd drop-in. `--setup-ldap` restarts sssd
 but does **not** restart sshd; the sshd drop-in only takes effect after
 `pam-device-auth --enable` (which restarts sshd) or a manual
 `systemctl reload ssh.service` (`sshd.service` on Rocky Linux and Fedora).
+
+If the managed sshd service groups differ from `ldap.service_account_groups`,
+`--check` and `--enable` require a fresh `--setup-ldap`. An incomplete PAM
+stack fails `--check`. Verify the rollback copy before using `--enable` to
+restore the packaged stack. Check the effective `LoginGraceTime` and root key
+command in the diagnostic output as well.
 
 ## Logging
 

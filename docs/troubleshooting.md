@@ -415,8 +415,9 @@ sudo grep -E "is disabled in the directory|expired in the directory|account stat
 - `is disabled in the directory (userAccountControl <value>)` and `expired in
   the directory on <time> (accountExpires)`: the directory says so. After the
   account was enabled again or its expiry changed, the login works once SSSD's
-  cache entry is renewed (up to 10 minutes), or right after
-  `sudo sss_cache -E`.
+  cache entry is renewed. With an online backend the usual cache lifetime is
+  10 minutes. `sudo sss_cache -E` invalidates the cache. Verify the backend
+  can reach the directory and refresh the entry before relying on the change.
 - `account state read failed, fail-closed deny: the InfoPipe returned no
   adUserAccountControl …`: SSSD has no value for this user, which means the
   bind account cannot read `userAccountControl` and `accountExpires` of it.
@@ -425,9 +426,10 @@ sudo grep -E "is disabled in the directory|expired in the directory|account stat
   `fail-closed deny:` is a failed InfoPipe call (see
   [InfoPipe/SSSD outage](#infopipesssd-outage-denies-all-directory-users)).
 - `cannot read ldap.profile from the config, fail-closed deny: <reason>`:
-  `config.json` is not valid JSON, or its `ldap` block has no `profile` or an
-  unknown one. This denies every directory user, on LLDAP hosts as well;
-  `sudo pam-device-auth --check` names the place.
+  Check that `config.json` has the correct `ldap.profile` and agrees with
+  `/etc/pam-device-auth/directory-profile`. Only a recorded LLDAP setup can
+  omit the whole `ldap` block. Run `sudo pam-device-auth --check`. If the
+  directory changed, verify the setup settings and re-run `--setup-ldap`.
 
 See [Disabled and expired accounts](active-directory-setup.md#disabled-and-expired-accounts).
 

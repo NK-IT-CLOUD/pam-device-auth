@@ -2,7 +2,7 @@ module github.com/NK-IT-CLOUD/pam-device-auth
 
 go 1.26
 
-// Pin the latest Go release (1.27.4 as of 2026-11-11): govulncheck checks
+// Pin the Go toolchain used for release builds. govulncheck checks
 // the stdlib of this toolchain, which serves the OIDC/JWKS fetch path
 // (net/http, crypto/tls).
 // GOTOOLCHAIN=auto (default on 1.21+) auto-downloads this toolchain at

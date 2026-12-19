@@ -4,14 +4,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
-// LoadLDAPProfile reads ldap.profile from the config file and checks this key
-// only. The account phase uses it to tell an Active Directory from another
-// directory, and like LoadBreakGlass it must not fail on a mistake in another
-// key. A config without an ldap block gives "": no directory setup is
-// declared. A file that is not JSON, an ldap block without a profile and a
-// profile other than "lldap" and "ad" are errors.
+// DirectoryProfilePath names the non-secret record written by setup or upgrade.
+func DirectoryProfilePath(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), "directory-profile")
+}
+
+// LoadLDAPProfile checks just the login policy against the last setup.
+// A host with a separately managed directory can declare an explicit profile
+// without a setup record. Only a known LLDAP host can omit the whole block.
 func LoadLDAPProfile(path string) (string, error) {
 	if path == "" {
 		path = DefaultConfigPath
@@ -28,11 +32,28 @@ func LoadLDAPProfile(path string) (string, error) {
 	if err := json.Unmarshal(data, &keys); err != nil {
 		return "", fmt.Errorf("parse config: %w", err)
 	}
+	var installed string
+	data, err = os.ReadFile(DirectoryProfilePath(path))
+	switch {
+	case err == nil:
+		installed = strings.TrimSuffix(string(data), "\n")
+		if installed != LDAPProfileLLDAP && installed != LDAPProfileAD {
+			return "", fmt.Errorf("invalid directory-profile record, re-run --setup-ldap")
+		}
+	case !os.IsNotExist(err):
+		return "", fmt.Errorf("read directory-profile: %w", err)
+	}
 	if keys.LDAP == nil {
-		return "", nil
+		if installed == LDAPProfileLLDAP {
+			return installed, nil
+		}
+		return "", fmt.Errorf("ldap.profile is required without a recorded LLDAP setup")
 	}
 	switch p := keys.LDAP.Profile; p {
 	case LDAPProfileLLDAP, LDAPProfileAD:
+		if installed != "" && p != installed {
+			return "", fmt.Errorf("ldap.profile %q does not match the installed profile %q, check the config and re-run --setup-ldap", p, installed)
+		}
 		return p, nil
 	case "":
 		return "", fmt.Errorf("ldap.profile is not set (%q or %q)", LDAPProfileLLDAP, LDAPProfileAD)

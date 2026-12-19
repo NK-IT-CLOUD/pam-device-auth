@@ -179,6 +179,57 @@ func TestFlow_CachedRefresh(t *testing.T) {
 	}
 }
 
+func TestFlow_ChangedRefreshContext(t *testing.T) {
+	for _, change := range []string{"issuer", "client", "legacy"} {
+		t.Run(change, func(t *testing.T) {
+			idp := newFakeIdP(t)
+			f, _, _ := newFlow(t, idp, "")
+			if change == "legacy" {
+				if err := cache.Save(&cache.CachedSession{Username: flowUser, RefreshToken: "rt-old", KnownIPs: []string{flowAddr}}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				seedCache(t, flowUser, "rt-old", flowAddr)
+				if change == "issuer" {
+					f.cfg.IssuerURL += "/other"
+					f.endpoints.Issuer = f.cfg.IssuerURL
+				} else {
+					f.cfg.ClientID += "-other"
+				}
+			}
+			if _, done := f.cached(flowUser, flowAddr); done {
+				t.Error("a new device login must be required")
+			}
+			if _, _, requests := idp.hits(); requests != 0 {
+				t.Errorf("unexpected refresh request after %s change", change)
+			}
+			if cachedSession(t, flowUser) != nil {
+				t.Error("obsolete session still on disk")
+			}
+		})
+	}
+}
+
+// A concurrent login could have replaced the cache while the user was
+// authorizing in a browser. Recheck the context while saving the new token.
+func TestFlow_DeviceDropsPreviousContextIPs(t *testing.T) {
+	idp := newFakeIdP(t)
+	idp.deviceGrant(idp.ok(t, flowUser, "rt-new"))
+	f, _, _ := newFlow(t, idp, "\n")
+	if err := cache.Save(&cache.CachedSession{Username: flowUser, RefreshToken: "unbound", KnownIPs: []string{"192.0.2.1"}}); err != nil {
+		t.Fatal(err)
+	}
+	requireOutcome(t, f.device(flowUser, flowAddr), allow)
+	s := cachedSession(t, flowUser)
+	if s == nil || !s.HasIP(flowAddr) || s.HasIP("192.0.2.1") {
+		t.Error("expected only the newly approved address")
+	}
+	idp.refreshGrant(idp.ok(t, flowUser, "rt-next"))
+	if result, done := f.cached(flowUser, flowAddr); !done || result != allow {
+		t.Error("new session cannot refresh in its own context")
+	}
+}
+
 func TestFlow_CachedUnknownAddress(t *testing.T) {
 	idp := newFakeIdP(t)
 	idp.refreshGrant(idp.ok(t, flowUser, "rt-new"))

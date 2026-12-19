@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/NK-IT-CLOUD/pam-device-auth/internal/config"
 )
 
 // migrateBase is a valid 0.6.x config whose ldap block has no profile. The
@@ -416,7 +418,7 @@ func TestMigrateConfigRefusesSymlink(t *testing.T) {
 func TestRunMigrateConfig(t *testing.T) {
 	path := writeConfig(t, migrateInput(""), 0600)
 	var out, errOut bytes.Buffer
-	if code := runMigrateConfig(path, &out, &errOut); code != 0 {
+	if code := runMigrateConfig(path, filepath.Join(filepath.Dir(path), "sssd.conf"), &out, &errOut); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errOut.String())
 	}
 	if want := `config: set ldap.profile = "lldap" (backup ` + path + migrateBackupSuffix + ")\n"; out.String() != want || errOut.Len() != 0 {
@@ -424,14 +426,50 @@ func TestRunMigrateConfig(t *testing.T) {
 	}
 
 	out.Reset()
-	if code := runMigrateConfig(path, &out, &errOut); code != 0 || out.Len() != 0 || errOut.Len() != 0 {
+	if code := runMigrateConfig(path, filepath.Join(filepath.Dir(path), "sssd.conf"), &out, &errOut); code != 0 || out.Len() != 0 || errOut.Len() != 0 {
 		t.Errorf("second run: exit %d stdout %q stderr %q; want silent success", code, out.String(), errOut.String())
 	}
 
 	bad := writeConfig(t, migrateInput(`"profile": "openldap"`), 0600)
 	out.Reset()
-	if code := runMigrateConfig(bad, &out, &errOut); code != 1 || out.Len() != 0 ||
+	if code := runMigrateConfig(bad, filepath.Join(filepath.Dir(bad), "sssd.conf"), &out, &errOut); code != 1 || out.Len() != 0 ||
 		!strings.HasPrefix(errOut.String(), "FAIL: ") || !strings.Contains(errOut.String(), `ldap.profile must be "lldap" or "ad", got "openldap"`) {
 		t.Errorf("invalid profile: exit %d stdout %q stderr %q", code, out.String(), errOut.String())
+	}
+}
+
+// Upgrades must recover the deployed schema even if an operator has removed
+// the whole setup block from the runtime config. Never copy bind credentials.
+func TestMigrateDeployedProfile(t *testing.T) {
+	for _, profile := range []string{"ad", "lldap"} {
+		t.Run(profile, func(t *testing.T) {
+			path := writeConfig(t, `{"client_id":"test"}`, 0600)
+			sssd := filepath.Join(filepath.Dir(path), "sssd.conf")
+			conf := renderSSSDConf(ldapRenderData{Profile: profile, URI: "ldaps://example.com", BindPassword: "test-only"}, "/ca.pem")
+			if err := os.WriteFile(sssd, []byte(conf), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var out, diag bytes.Buffer
+			for attempt := 0; attempt < 2; attempt++ {
+				if code := runMigrateConfig(path, sssd, &out, &diag); code != 0 {
+					t.Fatalf("migration exited %d: %s", code, diag.String())
+				}
+			}
+			record := filepath.Join(filepath.Dir(path), "directory-profile")
+			data, err := os.ReadFile(record)
+			if err != nil || string(data) != profile+"\n" {
+				t.Fatalf("unexpected profile record or error: %v", err)
+			}
+			if st, err := os.Stat(record); err != nil || st.Mode().Perm() != 0600 {
+				t.Fatalf("profile must be private: %v, %v", st, err)
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != `{"client_id":"test"}` {
+				t.Fatal("migration changed the minimal config")
+			}
+			p, err := config.LoadLDAPProfile(path)
+			if profile == "ad" && err == nil || profile == "lldap" && (p != "lldap" || err != nil) {
+				t.Fatalf("runtime profile = %q, err=%v", p, err)
+			}
+		})
 	}
 }

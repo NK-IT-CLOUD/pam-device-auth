@@ -230,7 +230,7 @@ func newFlow(t *testing.T, i *fakeIdP, stdin string) (f *authFlow, out *bytes.Bu
 // seedCache stores a session as an earlier login would have left it.
 func seedCache(t *testing.T, user, refresh string, addrs ...string) {
 	t.Helper()
-	if err := cache.Save(&cache.CachedSession{Username: user, RefreshToken: refresh, KnownIPs: addrs}); err != nil {
+	if err := cache.Save(&cache.CachedSession{Username: user, Issuer: jwksTestIssuer, ClientID: jwksTestClient, RefreshToken: refresh, KnownIPs: addrs}); err != nil {
 		t.Fatal(err)
 	}
 }

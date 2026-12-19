@@ -26,11 +26,9 @@ const (
 // tests can stand in for the config file.
 var loadLDAPProfile = config.LoadLDAPProfile
 
-// directoryIsAD reports for the account phase whether config.json declares an
-// Active Directory (ldap.profile "ad"). It reads this one key: a mistake
-// elsewhere in the config must not decide the logins of key-only accounts.
-// The phase does not read sssd.conf for this, a file sshd has no business
-// with.
+// directoryIsAD checks the profile against the setup record. A mistake
+// elsewhere in config.json must not decide a key-only login. The account
+// phase never opens sssd.conf, which may contain the bind password.
 func directoryIsAD() (bool, error) {
 	profile, err := loadLDAPProfile("")
 	return profile == config.LDAPProfileAD, err
@@ -139,24 +137,26 @@ func accountStateLines(group string, members []string, read func(string) (adAcco
 	return lines
 }
 
-// busctlAccountState reads the account state of a directory user through the
-// SSSD InfoPipe, like busctlClients reads the allowlist and under the same
-// timeout. Callers must only invoke it for a name that passed loginNameError.
-func busctlAccountState(user string) (adAccountState, error) {
+// busctlADAccount reads all three attributes in one request. Two independent
+// five-second reads would exceed the PAM module's seven-second deadline.
+func busctlADAccount(user string) (adAccountState, []string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), busctlTimeout)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, "busctl", busctlUserAttrArgs(user, adAccountControlAttr, adAccountExpiresAttr)...).Output()
+	args := busctlUserAttrArgs(user, "clients", adAccountControlAttr, adAccountExpiresAttr)
+	out, err := exec.CommandContext(ctx, "busctl", args...).Output()
 	if err != nil {
-		return adAccountState{}, fmt.Errorf("busctl GetUserAttr failed for %q: %s", user, busctlFailure(ctx, err))
+		return adAccountState{}, nil, fmt.Errorf("busctl GetUserAttr failed for %q: %s", user, busctlFailure(ctx, err))
 	}
 	attrs, err := parseBusctlAttrs(out)
 	if err != nil {
-		return adAccountState{}, err
+		return adAccountState{}, nil, err
 	}
-	return parseADAccountState(attrs)
+	state, err := parseADAccountState(attrs)
+	return state, attrs["clients"], err
 }
 
-// readAccountState is the account state reader of the account phase and of
-// --check; a variable so tests can stand in for the busctl/SSSD call.
-var readAccountState = busctlAccountState
+func readAccountState(user string) (adAccountState, error) {
+	state, _, err := busctlADAccount(user)
+	return state, err
+}

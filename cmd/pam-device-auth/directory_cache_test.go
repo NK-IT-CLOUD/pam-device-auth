@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/NK-IT-CLOUD/pam-device-auth/internal/cache"
+	"github.com/NK-IT-CLOUD/pam-device-auth/internal/config"
 )
 
 func withCacheDir(t *testing.T) string {
@@ -18,16 +19,23 @@ func withCacheDir(t *testing.T) string {
 	return dir
 }
 
+func cacheFlow(t *testing.T) *authFlow {
+	t.Helper()
+	log, closeLog := testLog(t)
+	t.Cleanup(func() { closeLog() })
+	return &authFlow{log: log, cfg: &config.Config{IssuerURL: jwksTestIssuer, ClientID: jwksTestClient}}
+}
+
 func TestRememberDeviceLogin_StoresRefreshTokenAndIP(t *testing.T) {
 	withCacheDir(t)
-	log, _ := testLog(t)
-	rememberDeviceLogin(log, "alice", "rt-1", "192.0.2.10")
+	f := cacheFlow(t)
+	f.rememberDeviceLogin("alice", "rt-1", "192.0.2.10")
 
 	s, err := cache.Load("alice")
 	if err != nil || s == nil {
 		t.Fatalf("Load: %v, %v", s, err)
 	}
-	if s.RefreshToken != "rt-1" || !reflect.DeepEqual(s.KnownIPs, []string{"192.0.2.10"}) {
+	if !s.Matches("alice", jwksTestIssuer, jwksTestClient) || s.RefreshToken != "rt-1" || !reflect.DeepEqual(s.KnownIPs, []string{"192.0.2.10"}) {
 		t.Fatalf("session = %+v, want refresh token rt-1 and IP 192.0.2.10", s)
 	}
 }
@@ -36,8 +44,8 @@ func TestRememberDeviceLogin_StoresRefreshTokenAndIP(t *testing.T) {
 // remembered: the next login from it would only spend an IdP round trip.
 func TestRememberDeviceLogin_NoRefreshTokenCreatesNoSession(t *testing.T) {
 	dir := withCacheDir(t)
-	log, _ := testLog(t)
-	rememberDeviceLogin(log, "alice", "", "192.0.2.10")
+	f := cacheFlow(t)
+	f.rememberDeviceLogin("alice", "", "192.0.2.10")
 
 	if _, err := os.Stat(filepath.Join(dir, "alice.json")); !os.IsNotExist(err) {
 		t.Fatalf("cache file written without a refresh token (stat err = %v)", err)
@@ -49,9 +57,9 @@ func TestRememberDeviceLogin_NoRefreshTokenCreatesNoSession(t *testing.T) {
 // known IPs cannot skip the device flow any longer.
 func TestRememberDeviceLogin_NoRefreshTokenRemovesEarlierSession(t *testing.T) {
 	dir := withCacheDir(t)
-	log, _ := testLog(t)
-	rememberDeviceLogin(log, "alice", "rt-1", "192.0.2.10")
-	rememberDeviceLogin(log, "alice", "", "198.51.100.20")
+	f := cacheFlow(t)
+	f.rememberDeviceLogin("alice", "rt-1", "192.0.2.10")
+	f.rememberDeviceLogin("alice", "", "198.51.100.20")
 
 	if _, err := os.Stat(filepath.Join(dir, "alice.json")); !os.IsNotExist(err) {
 		t.Fatalf("earlier session still cached after a login without refresh token (stat err = %v)", err)

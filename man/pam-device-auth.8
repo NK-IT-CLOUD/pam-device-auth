@@ -108,6 +108,11 @@ accounts in
 (local entry, directory lookup, key file, password aging, sshd policy), IP
 allowlist posture, and SSSD InfoPipe health. It reports how long OIDC
 discovery took and warns when two requests in a row took more than 2 seconds.
+Both the auth and account rules must be mandatory for the module to be
+reported as active. A partial installation or inconsistent directory
+profile fails this check. Changes to key-only groups require a fresh
+.B \-\-setup\-ldap
+before activation.
 The member lists are what NSS reports. With profile
 .B ad
 an account that has the access group or a service group as its primary group
@@ -328,7 +333,7 @@ required_acr	No	\-	Accepted acr claim values (exact match)
 root_login_sources	No	\-	Client IPs for root's policy in \-\-check
 break_glass_users	No	\-	Local accounts with a key-only emergency login
 break_glass_sources	No	any	Client IPs/CIDRs for the break-glass accounts
-ldap	setup	\-	Directory block for \-\-setup\-ldap (see below)
+ldap	see below	\-	Directory profile and setup settings
 .TE
 .PP
 sshd's
@@ -341,6 +346,12 @@ in a file in
 .I /etc/ssh/sshd_config.d/
 that sorts before
 .IR 10-pam-device-auth.conf .
+.PP
+The account phase checks
+.I ldap.profile
+against the installed profile. Only a host with a recorded LLDAP setup may
+omit the whole block. AD account state and the IP allowlist are retrieved
+in one request. A profile mismatch denies directory logins.
 .PP
 The
 .I ldap
@@ -395,6 +406,10 @@ deprecated; 0.8.0 removes them.
 .I /etc/pam-device-auth/config.json
 OIDC provider and directory configuration.
 .TP
+.I /etc/pam-device-auth/directory-profile
+Directory profile recorded at setup or recovered from the managed SSSD
+domain on upgrade. Mode 0600, owned by root. No bind credentials.
+.TP
 .I /etc/pam-device-auth/config.json.pre\-0.7.0
 Copy of the config from before
 .B \-\-migrate\-config
@@ -410,6 +425,8 @@ Go binary.
 .TP
 .I /run/pam-device-auth/
 Token cache directory (tmpfs, cleared on reboot). Mode 0700 root:root.
+Refresh tokens and approved addresses are bound to the username, issuer and
+client ID. Old or mismatched sessions require a new device login.
 .TP
 .I /var/log/pam-device-auth.log
 Authentication log file.

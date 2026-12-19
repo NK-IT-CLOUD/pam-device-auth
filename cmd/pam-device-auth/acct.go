@@ -213,11 +213,9 @@ type acctInputs struct {
 	// block returns the accounts the break-glass section of the sshd drop-in
 	// names (breakGlassBlockUsersOnDisk); nil means no drop-in is looked at.
 	block func() []string
-	// ad reports whether the config declares an Active Directory
-	// (directoryIsAD); there state reads the account state of a directory
-	// user. A nil ad means no account state is looked at.
-	ad    func() (bool, error)
-	state func(user string) (adAccountState, error)
+	// On AD, readAD returns both gates from the same InfoPipe reply.
+	ad     func() (bool, error)
+	readAD func(user string) (adAccountState, []string, error)
 }
 
 // busctlClientsArgs is the busctl command line that asks the SSSD InfoPipe for
@@ -337,7 +335,7 @@ func runPamAcct() int {
 	}
 	return pamAccount(log, user, rhost, acctInputs{
 		read: readClients, bg: bg, local: localAccount, sss: breakGlassSSS, block: breakGlassBlockUsersOnDisk,
-		ad: directoryIsAD, state: readAccountState,
+		ad: directoryIsAD, readAD: busctlADAccount,
 	})
 }
 
@@ -386,26 +384,32 @@ func pamAccount(log *logger.Logger, user, rhost string, in acctInputs) int {
 	// Active Directory keeps a disabled or expired account in its groups and
 	// leaves its key in place, and a key login never binds to the directory:
 	// the account state is all that tells such an account from a valid one.
+	var isAD bool
 	if in.ad != nil {
-		isAD, err := in.ad()
+		var err error
+		isAD, err = in.ad()
 		if err != nil {
 			log.Error("pam-acct: user=%s cannot read ldap.profile from the config, fail-closed deny: %v", user, err)
 			return 1
 		}
-		if isAD {
-			state, err := in.state(user)
-			if err != nil {
-				log.Error("pam-acct: user=%s account state read failed, fail-closed deny: %v", user, err)
-				return 1
-			}
-			if why := state.refusal(time.Now()); why != "" {
-				log.Warn("pam-acct: user=%s %s; deny", user, why)
-				return 1
-			}
+	}
+	var clients []string
+	var readErr error
+	if isAD {
+		var state adAccountState
+		state, clients, readErr = in.readAD(user)
+		if readErr != nil {
+			log.Error("pam-acct: user=%s account state read failed, fail-closed deny: %v", user, readErr)
+			return 1
 		}
+		if why := state.refusal(time.Now()); why != "" {
+			log.Warn("pam-acct: user=%s %s; deny", user, why)
+			return 1
+		}
+	} else {
+		clients, readErr = in.read(user)
 	}
 
-	clients, readErr := in.read(user)
 	if bad := invalidAllowlistEntries(clients); len(bad) > 0 {
 		// Ignored by the match, so name them: a typo here silently denies the user.
 		log.Warn("pam-acct: user=%s clients allowlist has %d invalid entr(y/ies) that never match: %v", user, len(bad), bad)

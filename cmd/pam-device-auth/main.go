@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -118,6 +120,10 @@ func runPreflight(prof distro.Profile) (fails, warns int) {
 
 	// --- Directory identity (SSSD/NSS) ---
 	fmt.Println("Directory (SSSD/NSS):")
+	profile, profileErr := config.LoadLDAPProfile("")
+	if profileErr != nil {
+		chk(false, true, "", fmt.Sprintf("cannot determine the login profile: %v", profileErr))
+	}
 	sssErr := checkSSSAuthKeys(prof.SSSAuthKeysPath)
 	chk(sssErr == nil, true,
 		"sss_ssh_authorizedkeys present (publickey factor source)",
@@ -131,6 +137,11 @@ func runPreflight(prof distro.Profile) (fails, warns int) {
 		if rerr != nil {
 			chk(false, true, "", "cannot read /etc/sssd/sssd.conf: "+rerr.Error())
 		} else {
+			if deployed, err := managedDirectoryProfile(string(conf)); err != nil {
+				chk(false, true, "", err.Error())
+			} else if profileErr == nil && deployed != "" && deployed != profile {
+				chk(false, true, "", fmt.Sprintf("login profile %q disagrees with SSSD profile %q, check the config and re-run --setup-ldap", profile, deployed))
+			}
 			extra, ifp := sssdClientsExposure(string(conf))
 			var missing []string
 			if !extra {
@@ -162,7 +173,9 @@ func runPreflight(prof distro.Profile) (fails, warns int) {
 		"sssd service active",
 		"sssd not active; run 'pam-device-auth --setup-ldap' / 'systemctl start sssd'")
 	if cfg.LDAP == nil {
-		chk(false, false, "", "no 'ldap' block in config; required for --setup-ldap")
+		if profileErr == nil {
+			chk(false, false, "", "using recorded LLDAP profile, --setup-ldap requires the full ldap block")
+		}
 	} else {
 		uok, uokMsg, ubadMsg := ldapURICheck(cfg.LDAP)
 		chk(uok, true, uokMsg, ubadMsg)
@@ -270,10 +283,8 @@ func runPreflight(prof distro.Profile) (fails, warns int) {
 	if cfg.LDAP != nil {
 		fmt.Println("IP allowlist (account-phase gate):")
 
-		// pam_device_auth.so wired into /etc/pam.d/sshd always brings the
-		// account-phase line with it (see configs/pam-sshd-device-auth{,-rhel}),
-		// so isEnabled() doubles as "the IP gate is live".
-		accountActive := isEnabled()
+		wiring, _ := sshdPAMWiring()
+		accountActive := wiring.account
 
 		// InfoPipe health: probe with one known resolvable directory user so a
 		// wedged SSSD/D-Bus surfaces here instead of at login, where it would
@@ -382,6 +393,11 @@ func runPreflight(prof distro.Profile) (fails, warns int) {
 
 	// --- SSH daemon (factors + break-glass) ---
 	fmt.Println("SSH daemon:")
+	if cfg.LDAP != nil {
+		if data, err := os.ReadFile(sshdDropinPath); err == nil && serviceGroupsDrifted(string(data), cfg.LDAP.ServiceAccountGroups) {
+			chk(false, true, "", "the managed key-only SSH groups differ from ldap.service_account_groups. Re-run --setup-ldap to update SSSD and sshd together, then --enable")
+		}
+	}
 	if akc, ok := sshdParam("authorizedkeyscommand", ""); ok {
 		chk(strings.Contains(akc, "sss_ssh_authorizedkeys"), true,
 			"AuthorizedKeysCommand → sss_ssh_authorizedkeys (directory key = factor 1)",
@@ -435,6 +451,9 @@ func runPreflight(prof distro.Profile) (fails, warns int) {
 		rootPermit, rootAm, rootKeys, sources := rootSSHDPolicy(cfg.RootLoginSources)
 		rok, rfatal, rokMsg, rbadMsg := rootLoginWithSources(cfg.RootLogin, rootPermit, rootAm, rootKeys, sources)
 		chk(rok, rfatal, rokMsg, rbadMsg)
+		for _, note := range sshPolicyNotes(cfg) {
+			fmt.Printf("  [INFO] %s\n", note)
+		}
 		if akf, ok := sshdKeysFileFor("user=nobody"); ok {
 			chk(akf == "none", false,
 				"non-root: AuthorizedKeysFile none (directory key is the only publickey source)",
@@ -479,9 +498,17 @@ func runCheck() {
 	prof := requirePlatform()
 	fails, warns := runPreflight(prof)
 	fmt.Println()
-	if isEnabled() {
-		fmt.Println("Activation: pam-device-auth is already active (pam_device_auth.so in /etc/pam.d/sshd).")
-	} else {
+	wiring, err := sshdPAMWiring()
+	switch {
+	case err != nil:
+		fmt.Printf("  [FAIL] cannot verify PAM activation: %v\n", err)
+		fails++
+	case wiring.auth && wiring.account:
+		fmt.Println("Activation: pam-device-auth is active (auth and account rules in /etc/pam.d/sshd).")
+	case wiring.mentioned:
+		fmt.Printf("  [FAIL] incomplete or unverified pam_device_auth.so rules in /etc/pam.d/sshd (auth=%t, account=%t). Both phases need required or requisite. Check the stack before re-running --enable.\n", wiring.auth, wiring.account)
+		fails++
+	default:
 		fmt.Println("Activation: not yet enabled; run 'pam-device-auth --enable' once checks are green.")
 	}
 	switch {
@@ -752,6 +779,46 @@ func rootSSHDPolicy(rootSources []string) (permit, methods, keysFile string, sou
 	return permit, methods, keysFile, sources
 }
 
+// These effective settings can limit the time available for a login even
+// when the configured factors and the local emergency key are correct.
+func sshPolicyNotes(cfg *config.Config) []string {
+	var notes []string
+	if raw, ok := sshdParam("logingracetime", ""); ok {
+		if grace, err := strconv.Atoi(raw); err == nil && grace > 0 && grace <= cfg.AuthTimeout {
+			notes = append(notes, fmt.Sprintf("LoginGraceTime %ds covers the whole SSH login and can cut short auth_timeout %ds. Allow time for the prompt as well.", grace, cfg.AuthTimeout))
+		}
+	}
+	if !cfg.RootLoginIsDisabled() {
+		for _, source := range append([]string{""}, cfg.RootLoginSources...) {
+			spec := "user=root"
+			if source != "" {
+				spec += ",addr=" + source
+			}
+			if cmd, ok := sshdParamFor("authorizedkeyscommand", spec); ok && !commandNone(cmd) {
+				notes = append(notes, spec+" still uses AuthorizedKeysCommand after a local key miss. Set it to none for an independent emergency login. Re-run --enable for the managed drop-in.")
+			}
+		}
+	}
+	return notes
+}
+
+// Changing the service tier requires --setup-ldap. Do not silently give
+// new groups key-only login while SSSD still uses the previous policy.
+func serviceGroupsDrifted(dropin string, groups []string) bool {
+	var installed []string
+	for line := range strings.SplitSeq(dropin, "\n") {
+		code, _, _ := strings.Cut(line, "#")
+		f := strings.Fields(code)
+		if len(f) >= 3 && strings.EqualFold(f[0], "match") && strings.EqualFold(f[1], "group") {
+			installed = append(installed, strings.Split(f[2], ",")...)
+		}
+	}
+	want := slices.Clone(groups)
+	slices.Sort(want)
+	slices.Sort(installed)
+	return !slices.Equal(installed, want)
+}
+
 // sshdParam is sshdParamFor for a user without an address.
 func sshdParam(keyword, user string) (string, bool) {
 	if user == "" {
@@ -760,14 +827,37 @@ func sshdParam(keyword, user string) (string, bool) {
 	return sshdParamFor(keyword, "user="+user)
 }
 
-// isEnabled reports whether pam-device-auth is already wired into SSH auth,
-// i.e. --enable has installed pam_device_auth.so into /etc/pam.d/sshd.
-func isEnabled() bool {
-	data, err := os.ReadFile("/etc/pam.d/sshd")
+var sshdPAMPath = "/etc/pam.d/sshd"
+
+type pamWiring struct{ mentioned, auth, account bool }
+
+// Check the direct, mandatory rules installed by --enable. A reference alone
+// is sufficient for the package's removal guard but cannot prove activation.
+func sshdPAMWiring() (pamWiring, error) {
+	data, err := os.ReadFile(sshdPAMPath)
 	if err != nil {
-		return false
+		return pamWiring{}, err
 	}
-	return pamStackUsesModule(data)
+	w := pamWiring{mentioned: pamStackUsesModule(data)}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		code, _, _ := strings.Cut(line, "#")
+		f := strings.Fields(code)
+		if len(f) < 3 || (f[1] != "required" && f[1] != "requisite") || filepath.Base(f[2]) != "pam_device_auth.so" {
+			continue
+		}
+		switch f[0] {
+		case "auth":
+			w.auth = true
+		case "account":
+			w.account = true
+		}
+	}
+	return w, nil
+}
+
+func isEnabled() bool {
+	w, err := sshdPAMWiring()
+	return err == nil && w.auth && w.account
 }
 
 // pamStackUsesModule reports whether a PAM stack has a line that names
@@ -846,11 +936,7 @@ func backupFile(src, dst string) (bool, error) {
 	return true, nil
 }
 
-// dropinNeedsRender reports whether --enable must (re)render the sshd drop-in:
-// when it is missing, or when it does not reference the resolved
-// sss_ssh_authorizedkeys path. The latter catches a stale drop-in that names
-// another AuthorizedKeysCommand path, which would otherwise leave sshd serving
-// no directory key.
+// dropinNeedsRender checks the managed key command, root and emergency rules.
 func dropinNeedsRender(path, sssCmd, rootLogin string, bg config.BreakGlass) bool {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -861,6 +947,8 @@ func dropinNeedsRender(path, sssCmd, rootLogin string, bg config.BreakGlass) boo
 	want := "\nPermitRootLogin prohibit-password\n"
 	if rootLogin == config.RootLoginDisabled {
 		want = "\nPermitRootLogin no\n"
+	} else if !strings.Contains(string(data), rootKeyBlock) {
+		return true
 	}
 	if !strings.Contains(string(data), want) {
 		return true
@@ -1311,7 +1399,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --check       Pre-activation preflight: config, OIDC, directory/SSSD, sshd factors")
 	fmt.Fprintln(w, "  --setup-ldap  Configure the SSSD directory identity from config (NSS + sudo)")
 	fmt.Fprintln(w, "  --enable      Activate PAM authentication (runs --check first)")
-	fmt.Fprintln(w, "  --migrate-config  Set ldap.profile = \"lldap\" in a 0.6.x config that has none (run by the package on upgrade)")
+	fmt.Fprintln(w, "  --migrate-config  Record the installed directory profile and migrate 0.6.x configs on upgrade")
 	fmt.Fprintln(w, "  --prepare-log  Create the log file or check it: a regular file, mode at most 0640 (run by the package on install and upgrade)")
 	fmt.Fprintln(w, "  --pam-acct    Run the PAM account phase: IP allowlist, and the account state with Active Directory")
 	fmt.Fprintln(w, "  --debug       Run with debug logging")
@@ -1347,7 +1435,7 @@ func main() {
 			runEnable()
 			os.Exit(0)
 		case "--migrate-config":
-			os.Exit(runMigrateConfig(config.DefaultConfigPath, os.Stdout, os.Stderr))
+			os.Exit(runMigrateConfig(config.DefaultConfigPath, "/etc/sssd/sssd.conf", os.Stdout, os.Stderr))
 		case "--pam-acct":
 			os.Exit(runPamAcct())
 		case "--prepare-log":

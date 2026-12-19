@@ -93,8 +93,8 @@ sudo group at all. Any new LLDAP group used here needs a POSIX `gidNumber` or
 SSSD will not resolve it.
 
 > **Root break-glass:** `Match User root` overrides to `AuthenticationMethods
-> publickey` against root's local `authorized_keys`. Root never depends on
-> OIDC/SSSD/LDAP availability.
+> publickey` against root's local `authorized_keys` and sets
+> `AuthorizedKeysCommand none` so a key miss never queries SSSD.
 >
 > **Named break-glass accounts:** the local accounts in `break_glass_users` get
 > a `Match User` block of their own, in front of every other `Match` block:
@@ -230,11 +230,8 @@ directory-provided `clients` source-IP/CIDR allowlist:
    never read for such an account. A user that the break-glass section of the
    sshd drop-in still names, but the config no longer lists, is denied as
    well: sshd accepted its local key without OIDC. For every other user the
-   helper reads the
-   user's `clients`
-   attribute from SSSD over D-Bus (`busctl … GetUserAttr sas <user> 1
-   clients`, the SSSD InfoPipe `ifp` responder) and compares it against
-   `PAM_RHOST`.
+   helper reads `clients` from the SSSD InfoPipe over D-Bus and compares
+   it against `PAM_RHOST`. On AD the same call also requests account state.
 4. The module waits up to 7 seconds (`ACCT_TOTAL_TIMEOUT_S`) for the
    helper. A timeout, a wait error, or any non-0/1 exit code (exit 3 for an
    unusable log, the helper crashed, `execl` itself failed) is treated as an
@@ -242,14 +239,13 @@ directory-provided `clients` source-IP/CIDR allowlist:
    failure) for user <user> from IP <ip> — denying login (fail-closed)`, and
    denies the login; exit 0 allows, exit 1 is a clean per-user deny.
 
-For these users the helper also reads `ldap.profile` from `config.json`, as
-a third key and again without checking the rest of the file. A profile it
-cannot read (no valid JSON, an `ldap` block without profile, an unknown
-profile) denies the login. With `"ad"` it reads the account state before the
-allowlist, with a second InfoPipe call (`GetUserAttr sas <user> 2
-adUserAccountControl adAccountExpires`): a disabled account, one whose
-`accountExpires` has come, and one whose state cannot be read are denied
-(exit 1). The helper does not read `sssd.conf` for this. See
+For these users the helper checks `ldap.profile` against the separate
+`directory-profile` record written during setup or upgrade. Only a recorded
+LLDAP setup allows a missing `ldap` block. An invalid or conflicting profile
+denies the login. AD uses one five-second request (`GetUserAttr sas <user> 3
+clients adUserAccountControl adAccountExpires`). The account phase denies
+disabled or expired accounts and unreadable state before checking the IP.
+It never opens `sssd.conf` during a login. See
 [Disabled and expired accounts](active-directory-setup.md#disabled-and-expired-accounts).
 
 Fail-closed means an SSSD/InfoPipe outage denies every directory user, not
@@ -346,6 +342,8 @@ beyond `0640`, it reports the reason to syslog
 ```json
 {
   "username": "alice",
+  "issuer": "https://sso.example.com/realms/myrealm",
+  "client_id": "ssh-server",
   "refresh_token": "…",
   "known_ips": ["198.51.100.2", "192.0.2.5"]
 }
@@ -355,6 +353,9 @@ beyond `0640`, it reports the reason to syslog
   written as `%XX`: `alice.json`, `john%2Edoe.json` for `john.doe`. Every name
   of up to 64 bytes has a session, and no name can leave the directory
 - Written atomically (`os.Rename` from a tmpfile)
+- Before refreshing, the helper verifies username, issuer and client ID
+  under the per-user lock. Missing or different bindings discard both the
+  token and all known addresses and require a device login.
 - `KnownIPs` capped at 20, FIFO eviction
 - `tmpfiles.d` recreates the directory on boot; sessions do not survive reboot
 - `cache.Delete` removes the file when the cached login finds the role gone,

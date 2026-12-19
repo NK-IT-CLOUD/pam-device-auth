@@ -51,9 +51,8 @@ type Config struct {
 	// BreakGlassSources are the client addresses and CIDR ranges the
 	// break-glass accounts may come from; empty means any address.
 	BreakGlassSources []string `json:"break_glass_sources,omitempty"`
-	// LDAP holds the directory settings consumed ONLY by `--setup-ldap` to write
-	// /etc/sssd/sssd.conf. It is not used by the auth runtime (SSSD owns the
-	// bind), so it may be absent in the deployed runtime config.
+	// LDAP holds the directory settings for --setup-ldap. The account phase
+	// also needs the profile, independently of SSSD's bind credentials.
 	LDAP *LDAPConfig `json:"ldap,omitempty"`
 
 	// warnings are the findings of Load that do not stop a login (Warnings).

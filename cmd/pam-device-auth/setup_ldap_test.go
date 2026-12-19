@@ -1756,10 +1756,9 @@ func TestValidateLDAPConfig_KeytabNeedsHostName(t *testing.T) {
 //go:embed testdata/sshd-dropin-0.6.0-*.conf
 var sshdDropin060 embed.FS
 
-// The sshd drop-in is written for every profile, so its comments name no
-// directory product. Against 0.6.0 only comment lines may differ: every
-// directive, its position and every blank line stay identical.
-func TestSshdDropin_ProfileNeutralCommentsOnly(t *testing.T) {
+// Compare all directives with the original 0.6.0 fixtures. The only new
+// directive disables SSSD's key lookup in root's key-only block.
+func TestSshdDropin_ProfileNeutralAndLocalRoot(t *testing.T) {
 	for _, c := range []struct {
 		file      string
 		sssCmd    string
@@ -1781,9 +1780,13 @@ func TestSshdDropin_ProfileNeutralCommentsOnly(t *testing.T) {
 		if !strings.Contains(got, "\n# Non-root: SSH key (from the directory via SSSD) AND OIDC (keyboard-interactive/PAM).\n") {
 			t.Errorf("%s: non-root comment not profile-neutral:\n%s", c.file, got)
 		}
-		gl, ol := strings.Split(got, "\n"), strings.Split(string(old), "\n")
+		expected := string(old)
+		if c.rootLogin != config.RootLoginDisabled {
+			expected += "    AuthorizedKeysCommand none\n"
+		}
+		gl, ol := strings.Split(got, "\n"), strings.Split(expected, "\n")
 		if len(gl) != len(ol) {
-			t.Fatalf("%s: %d lines, 0.6.0 had %d:\n%s", c.file, len(gl), len(ol), got)
+			t.Fatalf("%s: %d lines, want %d:\n%s", c.file, len(gl), len(ol), got)
 		}
 		for i := range gl {
 			if gl[i] != ol[i] && !(strings.HasPrefix(gl[i], "#") && strings.HasPrefix(ol[i], "#")) {

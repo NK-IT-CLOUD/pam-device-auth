@@ -50,7 +50,7 @@ returns `PAM_AUTH_ERR`.
 | [`root_login_sources`](#root_login_sources) | string[] | no | `[]` | Client IP addresses for which `--check` evaluates root's sshd policy (`Match Address` blocks). Used by `--check` only. |
 | [`break_glass_users`](#break_glass_users) | string[] | no | `[]` | Local accounts that log in with their own SSH key while LDAP, SSSD or the identity provider is down. Applied by `--setup-ldap` and `--enable`, read at every login. |
 | [`break_glass_sources`](#break_glass_sources) | string[] | no | `[]` (any address) | Client IP addresses and CIDR ranges the break-glass accounts may log in from. |
-| [`ldap`](#ldap) | object | setup only | (none) | Directory wiring consumed by `--setup-ldap` to write `/etc/sssd/sssd.conf`, and checked by `--check`. `ldap.profile` is required in it. Not used by the auth runtime. |
+| [`ldap`](#ldap) | object | see below | (none) | The account phase checks `ldap.profile` at login. `--setup-ldap` uses the full block to configure SSSD. |
 
 A field that is not in this table is reported; see
 [Unknown keys](#unknown-keys). Configs from older releases that still carry
@@ -539,9 +539,12 @@ is not: it only tells `--check` which addresses to evaluate for root.
 
 Consumed by `pam-device-auth --setup-ldap`, which writes
 `/etc/sssd/sssd.conf` (0600 root), and checked by `--check` and `--enable`.
-Not read by the auth runtime (SSSD owns the bind), so it may be absent in the
-deployed runtime config; `--check` then warns, and `--setup-ldap` refuses to
-run.
+The account phase reads `ldap.profile` at login. Setup records the installed
+profile in `/etc/pam-device-auth/directory-profile`. The package recovers it
+from the managed SSSD domain on upgrade. A mismatch denies directory logins.
+Keep the explicit profile for AD and externally managed directories. Only a
+recorded LLDAP host may omit the entire block. SSSD owns the bind and the
+login check does not need the bind password.
 
 For an Active Directory, set `profile` to `"ad"`; see
 [active-directory-setup.md](active-directory-setup.md).
@@ -644,6 +647,8 @@ them.
 
 ### Minimal
 
+This example is for a host where `--setup-ldap` has already recorded LLDAP.
+
 ```json
 {
   "issuer_url": "https://sso.example.com/realms/myrealm",
@@ -652,8 +657,8 @@ them.
 }
 ```
 
-(Sufficient for the auth runtime. The `ldap` block is still required to run
-`--setup-ldap` and wire SSSD/NSS.)
+Keep the full `ldap` block to run `--setup-ldap` and configure SSSD/NSS.
+For AD, see the [AD example](active-directory-setup.md#example).
 
 ### Full (OIDC + directory wiring)
 

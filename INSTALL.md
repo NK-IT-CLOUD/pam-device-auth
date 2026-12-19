@@ -332,6 +332,22 @@ the unsupported-distribution message, and the installed version stays.
 Keep a root session open until a fresh non-root login succeeds. Package upgrades
 preserve `config.json`, PAM configuration and the installed sshd drop-in.
 
+**Before upgrading to 0.9.1**, check that Active Directory hosts retain
+`ldap.profile` set to `"ad"` in the deployed configuration. Keep an
+explicit `ldap.profile` on hosts with externally managed SSSD as well.
+The package records the existing managed domain's schema in
+`/etc/pam-device-auth/directory-profile` without copying credentials. Only
+a recorded LLDAP setup permits a runtime config without the `ldap` block.
+A missing or inconsistent profile denies directory logins. Local emergency
+accounts remain independent of the profile. Run `sudo pam-device-auth --check`
+and test a fresh login before closing the original session.
+
+The first interactive login after this upgrade requires device authorization
+because older session files lack an issuer and client binding. To apply the
+new root-only key lookup to an existing managed drop-in, verify the groups
+and backup first, then run `sudo pam-device-auth --enable`. This installs the
+packaged PAM stack and restarts sshd.
+
 On every install or upgrade that finds a `config.json`, the package runs
 `pam-device-auth --migrate-config`. A config whose `ldap` block has no
 `profile` (or `null` or `""`) gets

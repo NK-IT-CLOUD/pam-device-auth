@@ -571,6 +571,11 @@ func checkLDAPShell(path string) error {
 	return nil
 }
 
+// saveDirectoryProfile records only the validated profile, never a bind secret.
+func saveDirectoryProfile(configPath, profile string) error {
+	return atomicWriteFile(config.DirectoryProfilePath(configPath), []byte(profile+"\n"), 0600)
+}
+
 // renderSSSDConf renders sssd.conf for the configured profile. caCertPath is
 // ca_file or the distro bundle (distro.Profile.CACertPath). Values are
 // validated by validateLDAPConfig before they get here; the renderer never
@@ -893,6 +898,11 @@ func runSetupLDAP() {
 	//    sssd.conf and restarts sssd on it.
 	if remaining, err = startSSSDStep(execRunner, restoreSSSD, remaining); err != nil {
 		fail("%v", err)
+	}
+	// Only record the new profile once SSSD accepts its configuration. On
+	// restart failure the prior config and its profile still belong together.
+	if err := saveDirectoryProfile(config.DefaultConfigPath, l.Profile); err != nil {
+		fail("SSSD started but its directory-profile could not be saved: %v. Fix the error and re-run --setup-ldap before enabling SSH", err)
 	}
 
 	// 8) A migrated account resolves only through the directory, so from here
@@ -1485,14 +1495,16 @@ Match Group %s
 # reachable only through a console.
 `
 	}
-	// Root: local SSH key only (break-glass); root never uses OIDC/SSSD.
-	base += `
+	return base + rootKeyBlock
+}
+
+// A local key file alone would leave the global SSSD key lookup in force.
+const rootKeyBlock = `
 Match User root
     AuthenticationMethods publickey
     AuthorizedKeysFile .ssh/authorized_keys
+    AuthorizedKeysCommand none
 `
-	return base
-}
 
 // breakGlassMarker starts the break-glass section of the drop-in.
 // dropinNeedsRender finds a section that has to go by it.
