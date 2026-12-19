@@ -7,4 +7,4 @@ go 1.26
 // (net/http, crypto/tls).
 // GOTOOLCHAIN=auto (default on 1.21+) auto-downloads this toolchain at
 // build time regardless of the runner's installed Go version.
-toolchain go1.27.4
+toolchain go1.27.5
