@@ -130,13 +130,15 @@ func TestIntegrationCheckPasses(t *testing.T) {
 // account cannot log in, so the line would only be noise there.
 func TestIntegrationCheckMemberListNote(t *testing.T) {
 	cfg := configuredHost(t)
-	out, _ := runInstalled(t, nil, "--check")
-	note := memberListNote(cfg.LDAP)
-	switch {
-	case note != "" && !strings.Contains(out, "  [INFO] "+note+"\n"):
-		t.Errorf("profile %s: --check output lacks the member list note:\n%s", cfg.LDAP.Profile, out)
-	case note == "" && strings.Contains(out, "[INFO]"):
-		t.Errorf("profile %s: --check output has an [INFO] line, want none:\n%s", cfg.LDAP.Profile, out)
+	out, code := runInstalled(t, nil, "--check")
+	if code != 0 {
+		t.Fatalf("--check exit %d:\n%s", code, out)
+	}
+	// SSH policy hints also use [INFO] on both profiles.
+	note := memberListNote(&config.LDAPConfig{Profile: config.LDAPProfileAD})
+	want := cfg.LDAP.Profile == config.LDAPProfileAD
+	if got := strings.Contains(out, "  [INFO] "+note+"\n"); got != want {
+		t.Errorf("profile %s: member list note present = %t, want %t:\n%s", cfg.LDAP.Profile, got, want, out)
 	}
 }
 
