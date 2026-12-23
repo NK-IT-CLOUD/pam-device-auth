@@ -338,9 +338,11 @@ explicit `ldap.profile` on hosts with externally managed SSSD as well.
 The package records the existing managed domain's schema in
 `/etc/pam-device-auth/directory-profile` without copying credentials. Only
 a recorded LLDAP setup permits a runtime config without the `ldap` block.
-A missing or inconsistent profile denies directory logins. Local emergency
-accounts remain independent of the profile. Run `sudo pam-device-auth --check`
-and test a fresh login before closing the original session.
+A missing or inconsistent profile denies directory logins, and the package
+prints a `WARNING` during the upgrade. Unattended upgrades write it only to
+their log, so check the hosts beforehand. Local emergency accounts remain
+independent of the profile. Run `sudo pam-device-auth --check` and test a
+fresh login before closing the original session.
 
 The first interactive login after this upgrade requires device authorization
 because older session files lack an issuer and client binding. To apply the

@@ -542,7 +542,10 @@ Consumed by `pam-device-auth --setup-ldap`, which writes
 The account phase reads `ldap.profile` at login. Setup records the installed
 profile in `/etc/pam-device-auth/directory-profile`. The package recovers it
 from the managed SSSD domain on upgrade. A mismatch denies directory logins.
-Keep the explicit profile for AD and externally managed directories. Only a
+Keep the explicit profile for AD and externally managed directories. For the
+latter a block with only `profile` is enough, for example
+`"ldap": {"profile": "ad"}` for an Active Directory: `--check` then warns that
+groups and member keys are not checked. Only a
 recorded LLDAP host may omit the entire block. SSSD owns the bind and the
 login check does not need the bind password.
 

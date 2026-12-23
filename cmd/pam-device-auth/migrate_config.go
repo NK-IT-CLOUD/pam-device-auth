@@ -18,20 +18,54 @@ import (
 // before it adds ldap.profile.
 const migrateBackupSuffix = ".pre-0.7.0"
 
+// warnNoLoginProfile says that logins will be denied and what to change. The
+// package is unpacked at this point, so it applies whether or not the upgrade
+// completes.
+func warnNoLoginProfile(path string, err error, stderr io.Writer) {
+	fmt.Fprintf(stderr, "WARNING: while pam-device-auth is active, every directory login is denied: %v\n", err)
+	fmt.Fprintf(stderr, "WARNING: keep this session open, set \"ldap\": {\"profile\": \"lldap\"} or \"ad\" in %s to match the directory, then run: pam-device-auth --check\n", path)
+	record := config.DirectoryProfilePath(path)
+	if _, serr := os.Lstat(record); serr == nil {
+		fmt.Fprintf(stderr, "WARNING: if --setup-ldap no longer manages this directory, also remove %s\n", record)
+	}
+}
+
+// errManagedSchema marks a managed SSSD domain whose schema is not one that
+// --setup-ldap writes.
+var errManagedSchema = errors.New("cannot derive the directory profile")
+
 // runMigrateConfig is --migrate-config, run once by the package's postinst
-// on upgrade: it prints the change or nothing and returns the exit code.
+// on upgrade: it prints the change, warns when the login profile is missing or
+// inconsistent, and returns the exit code.
 func runMigrateConfig(path, sssdPath string, stdout, stderr io.Writer) int {
 	if err := migrateDirectoryProfile(path, sssdPath); err != nil {
-		fmt.Fprintf(stderr, "FAIL: %v\n", err)
-		return 1
+		// Without a record the login uses an explicit profile from the config,
+		// so a schema changed by hand must not stop the upgrade of such a host.
+		_, profileErr := config.LoadLDAPProfile(path)
+		if !errors.Is(err, errManagedSchema) || profileErr != nil {
+			fmt.Fprintf(stderr, "FAIL: %v\n", err)
+			if profileErr != nil {
+				warnNoLoginProfile(path, profileErr, stderr)
+			}
+			return 1
+		}
+		fmt.Fprintf(stderr, "WARNING: no directory profile recorded, logins use ldap.profile from %s: %v\n", path, err)
 	}
 	changed, err := migrateConfig(path)
 	if err != nil {
 		fmt.Fprintf(stderr, "FAIL: %v\n", err)
+		if _, profileErr := config.LoadLDAPProfile(path); profileErr != nil {
+			warnNoLoginProfile(path, profileErr, stderr)
+		}
 		return 1
 	}
 	if changed {
 		fmt.Fprintf(stdout, "config: set ldap.profile = %q (backup %s)\n", config.LDAPProfileLLDAP, path+migrateBackupSuffix)
+	}
+	// The package upgrade goes on: a half-configured package would not bring
+	// the profile back, and only the operator knows the directory.
+	if _, err := config.LoadLDAPProfile(path); err != nil {
+		warnNoLoginProfile(path, err, stderr)
 	}
 	return 0
 }
@@ -54,8 +88,11 @@ func migrateDirectoryProfile(path, sssdPath string) error {
 		return err
 	}
 	profile, err := managedDirectoryProfile(string(data))
-	if err != nil || profile == "" {
-		return err
+	if err != nil {
+		return fmt.Errorf("%s: %w: %w", sssdPath, errManagedSchema, err)
+	}
+	if profile == "" {
+		return nil
 	}
 	return saveDirectoryProfile(path, profile)
 }

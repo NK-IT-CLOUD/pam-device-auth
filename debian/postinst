@@ -94,7 +94,7 @@ pam_active() {
 # (backup config.json.pre-0.7.0) and leaves lldap/ad configs untouched.
 migrate_config() {
     if ! "$BIN" --migrate-config; then
-        err "${BIN} --migrate-config failed for ${CONFIG_FILE} (reason above); fix the config, then run: ${FINISH}"
+        err "${BIN} --migrate-config failed for ${CONFIG_FILE} (reason above); fix the cause, then run: ${FINISH}"
         return 1
     fi
 }
@@ -231,7 +231,6 @@ setup_tmpfiles
 # The sshd drop-in (10-pam-device-auth.conf) is NOT installed here:
 # --setup-ldap and --enable render it from the resolved
 # sss_ssh_authorizedkeys path and validate it with sshd -t.
-migrate_sshd_loglevel
 
 # Config: an existing one (upgrade, or a reinstall over the config a removal
 # kept) is migrated; a first install gets the default template (does NOT
@@ -245,6 +244,9 @@ else
     err "${CONFIG_FILE} is missing on upgrade; restore it (the template is ${SHARE_DIR}/config/config.json), then run: ${FINISH}"
     exit 1
 fi
+# After the config: without the directory profile the new helper denies every
+# directory login, so a rejected sshd config must not keep it from being recorded.
+migrate_sshd_loglevel
 
 # --- Permissions ---
 chmod 755 "$BIN"

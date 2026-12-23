@@ -473,3 +473,49 @@ func TestMigrateDeployedProfile(t *testing.T) {
 		})
 	}
 }
+
+// Without a profile the account phase denies every directory login. An
+// unattended upgrade must say so, but must not leave the package half configured.
+func TestRunMigrateConfigWarnsAboutLockout(t *testing.T) {
+	const external = "[domain/corp]\nldap_schema = rfc2307bis\n"
+	for _, tc := range []struct {
+		name, config, sssd string
+		warn               bool
+	}{
+		{"external SSSD without ldap block", `{"client_id":"test"}`, external, true},
+		{"no sssd.conf and no ldap block", `{"client_id":"test"}`, "", true},
+		{"managed AD without ldap block", `{"client_id":"test"}`, "[domain/nkit]\nldap_schema = ad\n", true},
+		{"profile differs from the managed domain", `{"ldap":{"profile":"lldap"}}`, "[domain/nkit]\nldap_schema = ad\n", true},
+		{"external SSSD with profile", `{"ldap":{"profile":"ad"}}`, external, false},
+		{"managed LLDAP without ldap block", `{"client_id":"test"}`, "[domain/nkit]\nldap_schema = rfc2307bis\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfig(t, tc.config, 0600)
+			sssd := filepath.Join(filepath.Dir(path), "sssd.conf")
+			if tc.sssd != "" {
+				if err := os.WriteFile(sssd, []byte(tc.sssd), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out, diag bytes.Buffer
+			if code := runMigrateConfig(path, sssd, &out, &diag); code != 0 {
+				t.Fatalf("exit %d: %s", code, diag.String())
+			}
+			_, loginErr := config.LoadLDAPProfile(path)
+			if (loginErr != nil) != tc.warn {
+				t.Fatalf("login profile error = %v, want error %t", loginErr, tc.warn)
+			}
+			if !tc.warn {
+				if diag.Len() != 0 {
+					t.Fatalf("unexpected warning: %s", diag.String())
+				}
+				return
+			}
+			for _, want := range []string{"WARNING: ", "every directory login is denied", loginErr.Error(), path, "--check"} {
+				if !strings.Contains(diag.String(), want) {
+					t.Errorf("warning %q lacks %q", diag.String(), want)
+				}
+			}
+		})
+	}
+}

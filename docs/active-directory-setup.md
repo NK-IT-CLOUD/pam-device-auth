@@ -290,7 +290,9 @@ Keep the `ldap` block on AD hosts. If the file is invalid, the block or
 profile is missing, or the two profiles disagree, the account phase denies
 every directory login with
 `pam-acct: user=<name> cannot read ldap.profile from the config, fail-closed deny: <reason>`,
-on LLDAP hosts as well; an invalid value in another key does not matter here.
+on LLDAP hosts as well. The one exception is a host with a recorded LLDAP
+setup, which may omit the whole `ldap` block. An invalid value in another key
+does not matter here.
 
 - **Where the state comes from.** SSSD stores `userAccountControl` and
   `accountExpires` with the user as `adUserAccountControl` and

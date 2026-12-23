@@ -19,6 +19,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 - Use a fixed RPM build host so identical builds on different machines do
   not expose the builder hostname or change the package checksum.
+- The package upgrade warns when the host has no usable `ldap.profile` and
+  directory logins will be denied, and names the setting to add.
+- A config whose `ldap` block has only `profile` passes `--check` with a
+  warning, and `--enable` keeps the existing SSH service groups.
+- `--check` fails when the recorded LLDAP profile no longer has its managed
+  SSSD domain.
+- An `ldap_schema` changed by hand no longer stops the package upgrade when
+  the config names the profile. Otherwise the error names `sssd.conf`.
+- `--enable` keeps the previous sshd drop-in as
+  `/etc/pam-device-auth/sshd-dropin.previous.<time>` before it renders a new one.
 - Read AD account state and source IP rules together within one five-second
   InfoPipe timeout, inside the seven-second PAM deadline.
 - Preserve key-only service groups when `--enable` refreshes the old root

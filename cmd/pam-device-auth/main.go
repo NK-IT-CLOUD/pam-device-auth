@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -139,8 +140,10 @@ func runPreflight(prof distro.Profile) (fails, warns int) {
 		} else {
 			if deployed, err := managedDirectoryProfile(string(conf)); err != nil {
 				chk(false, true, "", err.Error())
-			} else if profileErr == nil && deployed != "" && deployed != profile {
-				chk(false, true, "", fmt.Sprintf("login profile %q disagrees with SSSD profile %q, check the config and re-run --setup-ldap", profile, deployed))
+			} else if profileErr == nil {
+				if problem := deployedProfileProblem(profile, deployed, cfg.LDAP != nil); problem != "" {
+					chk(false, true, "", problem)
+				}
 			}
 			extra, ifp := sssdClientsExposure(string(conf))
 			var missing []string
@@ -176,6 +179,8 @@ func runPreflight(prof distro.Profile) (fails, warns int) {
 		if profileErr == nil {
 			chk(false, false, "", "using recorded LLDAP profile, --setup-ldap requires the full ldap block")
 		}
+	} else if ldapProfileOnly(cfg.LDAP) {
+		chk(false, false, "", profileOnlyNote(cfg.LDAP.Profile))
 	} else {
 		uok, uokMsg, ubadMsg := ldapURICheck(cfg.LDAP)
 		chk(uok, true, uokMsg, ubadMsg)
@@ -393,7 +398,7 @@ func runPreflight(prof distro.Profile) (fails, warns int) {
 
 	// --- SSH daemon (factors + break-glass) ---
 	fmt.Println("SSH daemon:")
-	if cfg.LDAP != nil {
+	if cfg.LDAP != nil && !ldapProfileOnly(cfg.LDAP) {
 		if data, err := os.ReadFile(sshdDropinPath); err == nil && serviceGroupsDrifted(string(data), cfg.LDAP.ServiceAccountGroups) {
 			chk(false, true, "", "the managed key-only SSH groups differ from ldap.service_account_groups. Review any custom Match rules before running --setup-ldap to update SSSD and sshd together, then --enable")
 		}
@@ -551,6 +556,35 @@ func ldapURICheck(l *config.LDAPConfig) (ok bool, okMsg, badMsg string) {
 		return false, "", err.Error()
 	}
 	return true, "ldap.uri is a single URI, transport " + ldapTransportDescription(l) + " (no cleartext bind)", ""
+}
+
+// ldapProfileOnly reports whether the ldap block declares the profile and
+// nothing else: the runtime config of a host whose SSSD is managed elsewhere.
+func ldapProfileOnly(l *config.LDAPConfig) bool {
+	return l != nil && l.Profile != "" && reflect.DeepEqual(*l, config.LDAPConfig{Profile: l.Profile})
+}
+
+// profileOnlyNote is the --check warning for such a config: what is not checked.
+func profileOnlyNote(profile string) string {
+	note := fmt.Sprintf("the ldap block has only the profile %q: groups and member keys are not checked, --setup-ldap requires the full ldap block", profile)
+	if profile == config.LDAPProfileAD {
+		note += fmt.Sprintf(". The account state is not checked either: every login is denied if SSSD does not supply %s and %s, test one user before --enable", adAccountControlAttr, adAccountExpiresAttr)
+	}
+	return note
+}
+
+// deployedProfileProblem compares the login profile with the managed SSSD
+// domain ("" when there is none). A login profile that comes from the setup
+// record alone (declared false) needs that domain: without it the record may
+// describe a directory that has been replaced.
+func deployedProfileProblem(login, deployed string, declared bool) string {
+	switch {
+	case deployed != "" && deployed != login:
+		return fmt.Sprintf("login profile %q disagrees with SSSD profile %q, check the config and re-run --setup-ldap", login, deployed)
+	case deployed == "" && !declared:
+		return fmt.Sprintf("the recorded login profile %q has no managed SSSD domain any more. If --setup-ldap no longer manages the directory, set ldap.profile in the config to match it and remove %s", login, config.DirectoryProfilePath(config.DefaultConfigPath))
+	}
+	return ""
 }
 
 // ldapProfileCheck is the --check result for ldap.profile, by the rule
@@ -808,7 +842,7 @@ func dropinServiceGroups(dropin string) ([]string, bool) {
 	var installed []string
 	for line := range strings.SplitSeq(dropin, "\n") {
 		code, _, _ := strings.Cut(line, "#")
-		f := strings.Fields(code)
+		f := strings.Fields(strings.ReplaceAll(code, "=", " ")) // sshd accepts Group=name
 		if len(f) < 3 || !strings.EqualFold(f[0], "match") {
 			continue
 		}
@@ -843,11 +877,11 @@ func serviceGroupsDrifted(dropin string, groups []string) bool {
 	return !slices.Equal(installed, want)
 }
 
-// A recorded LLDAP host may omit the setup block at runtime. Carry its
+// A runtime config may omit the setup block or keep only its profile. Carry the
 // service groups forward only if adding the root directive is the entire
 // change. Never turn a custom or conditional Match into a key-only grant.
 func enableServiceGroups(path, sssCmd string, cfg *config.Config) ([]string, error) {
-	if cfg.LDAP != nil {
+	if cfg.LDAP != nil && !ldapProfileOnly(cfg.LDAP) {
 		return cfg.LDAP.ServiceAccountGroups, nil
 	}
 	data, _, err := readPrior(path)
@@ -862,7 +896,7 @@ func enableServiceGroups(path, sssCmd string, cfg *config.Config) ([]string, err
 	if simple && legacy && prefix+rootKeyBlock == renderSshdDropin(sssCmd, groups, cfg.RootLogin, cfg.BreakGlass()) {
 		return groups, nil
 	}
-	return nil, errors.New("cannot preserve the existing SSH service groups without the ldap block. Restore ldap.service_account_groups and run --setup-ldap before --enable")
+	return nil, errors.New("cannot preserve the existing SSH service groups without the full ldap block. Restore ldap.service_account_groups and run --setup-ldap before --enable. If SSSD is managed elsewhere, do not run --setup-ldap, it replaces /etc/sssd/sssd.conf: update the drop-in by hand")
 }
 
 // sshdParam is sshdParamFor for a user without an address.
@@ -980,6 +1014,26 @@ func backupFile(src, dst string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// previousDropinPath is outside sshd_config.d, so sshd never includes it; a
+// variable for the tests, like sshdDropinPath.
+var previousDropinPath = "/etc/pam-device-auth/sshd-dropin.previous"
+
+// keepPreviousDropin copies the sshd drop-in before --enable renders it again.
+// Rules added by hand may restrict access and must not vanish without a trace.
+// Each copy gets its own name: a later --enable must not replace the one that has
+// them. It returns the name, or "" when there was no drop-in.
+func keepPreviousDropin(src, dst string, now time.Time) (string, error) {
+	data, existed, err := readPrior(src)
+	if err != nil || !existed {
+		return "", err
+	}
+	dst += "." + now.UTC().Format("20060102T150405.000000000Z")
+	if err := atomicWriteFile(dst, data, 0600); err != nil {
+		return "", fmt.Errorf("cannot keep a copy of %s as %s: %w", src, dst, err)
+	}
+	return dst, nil
 }
 
 // dropinNeedsRender checks the managed key command, root and emergency rules.
@@ -1311,8 +1365,15 @@ func runEnable() {
 			if err != nil {
 				return err
 			}
+			kept, err := keepPreviousDropin(sshdConf, previousDropinPath, time.Now())
+			if err != nil {
+				return err
+			}
 			if err := writeSshdDropin(sssCmd, serviceGroups, cfg.RootLogin, cfg.BreakGlass()); err != nil {
 				return fmt.Errorf("cannot write %s: %w", sshdConf, err)
+			}
+			if kept != "" {
+				fmt.Printf("Replaced %s; the previous file is %s. Rules added by hand are not carried over.\n", sshdConf, kept)
 			}
 			fmt.Println("Installed SSH config")
 			return nil

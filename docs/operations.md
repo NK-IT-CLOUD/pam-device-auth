@@ -9,6 +9,7 @@ upgrades, failure modes.
 |---|---|---|---|
 | `/etc/pam-device-auth/config.json` | `0600` | `root:root` | OIDC config |
 | `/etc/pam-device-auth/directory-profile` | `0600` | `root:root` | Directory profile from the latest setup or the managed SSSD domain on upgrade. No credentials. |
+| `/etc/pam-device-auth/sshd-dropin.previous.<time>` | `0600` | `root:root` | The sshd drop-in as it was before `--enable` rendered it again, one copy per change |
 | `/etc/pam-device-auth/config.json.pre-0.7.0` | as `config.json` | as `config.json` | Copy kept by `--migrate-config` when it set `ldap.profile` |
 | `/usr/local/bin/pam-device-auth` | `0755` | `root:root` | Go helper binary |
 | `/usr/lib/security/pam_device_auth.so` (deb) or `/usr/lib64/security/pam_device_auth.so` (rpm) | `0755` | `root:root` | PAM module |

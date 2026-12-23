@@ -107,13 +107,14 @@ func TestRenderSshdDropin_RootLoginModes(t *testing.T) {
 // its legacy root block must never silently remove the service tier.
 func TestEnableLegacyRootWithRuntimeOnlyConfig(t *testing.T) {
 	oldDetect, oldConfig, oldPre, oldSteps := detectPlatform, loadConfig, runPreflightFn, runEnableStepsFn
-	oldDropin, oldTest, oldPAM := sshdDropinPath, sshdTest, sshdPAMPath
+	oldDropin, oldTest, oldPAM, oldPrevious := sshdDropinPath, sshdTest, sshdPAMPath, previousDropinPath
 	t.Cleanup(func() {
 		detectPlatform, loadConfig, runPreflightFn, runEnableStepsFn = oldDetect, oldConfig, oldPre, oldSteps
-		sshdDropinPath, sshdTest, sshdPAMPath = oldDropin, oldTest, oldPAM
+		sshdDropinPath, sshdTest, sshdPAMPath, previousDropinPath = oldDropin, oldTest, oldPAM, oldPrevious
 	})
 	dir := t.TempDir()
 	sshdDropinPath, sshdPAMPath = filepath.Join(dir, "drop-in.conf"), filepath.Join(dir, "pam-sshd")
+	previousDropinPath = filepath.Join(dir, "previous")
 	keys := filepath.Join(dir, "sss_ssh_authorizedkeys")
 	if err := os.WriteFile(keys, nil, 0755); err != nil {
 		t.Fatal(err)
@@ -137,6 +138,13 @@ func TestEnableLegacyRootWithRuntimeOnlyConfig(t *testing.T) {
 	}
 	if renderErr != nil || string(got) != want {
 		t.Fatalf("the legacy root update must keep the service groups: %v", renderErr)
+	}
+	copies, err := filepath.Glob(previousDropinPath + ".*")
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("--enable must keep the replaced drop-in: %v, %v", copies, err)
+	}
+	if kept, err := os.ReadFile(copies[0]); err != nil || string(kept) != prev {
+		t.Errorf("the kept drop-in differs: %v", err)
 	}
 	// A custom group rule cannot safely be regenerated as a plain Match Group.
 	custom := strings.Replace(prev, "ssh-backup,ssh-build", "ssh-backup,ssh-build Address 192.0.2.0/24", 1)
