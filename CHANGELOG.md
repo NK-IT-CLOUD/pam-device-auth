@@ -3,7 +3,7 @@
 All notable changes to this project will be documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [0.9.1] - unreleased
+## [0.9.1] - 2026-12-23
 
 ### Security
 - Build packages with Go 1.27.5 to pick up the standard library security fixes.
@@ -14,7 +14,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - Bind cached refresh tokens and known addresses to the SSH user, OIDC issuer
   and client ID. Existing sessions on disk need one new device login.
 - The generated root SSH block now disables directory key lookups explicitly.
-  Re-run `--enable` to update an existing managed drop-in.
+  Re-run `--enable` to update an existing managed drop-in. With `root_login`
+  set to `disabled` this needs no change to the drop-in.
 
 ### Fixed
 - Use a fixed RPM build host so identical builds on different machines do
@@ -37,6 +38,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - `--check` reports incomplete PAM rules and a mismatch between configured
   service groups and the sshd drop-in. It also reports a short `LoginGraceTime`
   and any effective directory key lookup for root.
+
+### Known open point
+- Active Directory: the login of a disabled access-group account through the
+  OIDC sign-in has not been tested on its own. The account phase applies the
+  same check to every directory login, and the key login of a disabled service
+  account is tested.
 
 ## [0.9.0] - 2026-11-24
 

@@ -1,5 +1,5 @@
 # pam-device-auth Build System
-VERSION=0.9.1-rc5
+VERSION=0.9.1
 MODULE=github.com/NK-IT-CLOUD/pam-device-auth
 
 # Directories
